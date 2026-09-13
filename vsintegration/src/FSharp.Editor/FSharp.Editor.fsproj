@@ -51,6 +51,9 @@
     <Compile Include="Common\CodeAnalysisExtensions.fs" />
     <Compile Include="Common\Vs.fs" />
     <Compile Include="Options\UnifiedSettings.fs" />
+    <Compile Include="Common\ActiveDocumentTracker.fs" />
+    <Compile Include="Options\SettingsStore.fs" />
+    <Compile Include="Options\UIHelpers.fs" />
     <Compile Include="Options\EditorOptions.fs" />
     <Compile Include="Options\UnifiedSettingsMigration.fs" />
     <Compile Include="Telemetry\TelemetryReporter.fs" />
