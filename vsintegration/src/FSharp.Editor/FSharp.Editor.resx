@@ -366,6 +366,12 @@
   <data name="UseOptionForOptionalParameter" xml:space="preserve">
     <value>Use 'option' for optional parameter</value>
   </data>
+  <data name="UseDotNetOptionalParameter" xml:space="preserve">
+    <value>Use [&lt;Optional; DefaultParameterValue&gt;] for optional parameter</value>
+  </data>
+  <data name="UseFSharpOptionalParameter" xml:space="preserve">
+    <value>Use F# '?' optional parameter</value>
+  </data>
   <data name="UnifiedSettingsIntelliSenseTitle" xml:space="preserve">
     <value>IntelliSense</value>
   </data>
