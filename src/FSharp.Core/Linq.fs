@@ -476,6 +476,7 @@ module LeafExpressionConverter =
         | TupleGet(arg, n) ->
              let argP = ConvExprToLinqInContext env arg
              let rec build (ty: Type) argP n =
+                 // A struct tuple holds its elements in fields, which PreComputeTuplePropertyInfo cannot return
                  if ty.IsValueType then
                      if n < 7 then
                          Expression.Field(argP, ty.GetField("Item" + string (n + 1))) |> asExpr
