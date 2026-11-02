@@ -222,8 +222,6 @@ type internal GoToDefinition(metadataAsSource: FSharpMetadataAsSourceService) =
                 |> ValueOption.map (fun textSpan -> FSharpGoToDefinitionNavigableItem(document, textSpan))
         }
 
-    /// Use an origin document to provide the solution & workspace used to
-    /// find the corresponding textSpan and INavigableItem for the range
     let rangeToNavigableItem (range: range, document: Document) =
         cancellableTask {
             match document.TryGetSolutionDocumentFromFSharpRange range with
@@ -527,17 +525,11 @@ type internal GoToDefinition(metadataAsSource: FSharpMetadataAsSourceService) =
                             let metadataReferences = originDocument.Project.MetadataReferences
                             ValueSome(FSharpGoToDefinitionResult.ExternalAssembly(targetSymbolUse, metadataReferences), idRange)
 
-                        // A declaration with a mapped name was external before such a name reached a document,
-                        // and stays so wherever the source it reaches gives no location for it.
-                        let withoutLocation =
-                            if isRootedPath targetRange.FileName then
-                                ValueNone
-                            else
-                                externalDeclaration
+                        let externalIfMapped =
+                            match targetRange.FileName with
+                            | MappedFileName -> externalDeclaration
+                            | RootedFileName -> ValueNone
 
-                        // A build that maps its source paths leaves the name relative, so it is matched against the
-                        // solution's own paths - and only those of the projects compiling the symbol's assembly: an
-                        // unrelated file can end the same way.
                         match
                             originDocument.TryGetSolutionDocumentFromFSharpRange(targetRange, targetSymbolUse.Symbol.Assembly.SimpleName)
                         with
@@ -580,7 +572,7 @@ type internal GoToDefinition(metadataAsSource: FSharpMetadataAsSourceService) =
 
                             match navItem with
                             | ValueSome navItem -> return ValueSome(FSharpGoToDefinitionResult.NavigableItem navItem, idRange)
-                            | ValueNone -> return withoutLocation
+                            | ValueNone -> return externalIfMapped
                     | _ -> return ValueNone
         }
 
