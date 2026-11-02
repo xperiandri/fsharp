@@ -213,6 +213,11 @@ module internal SymbolHelpers =
         (onFound: Document -> range seq -> CancellableTask<unit>)
         =
         cancellableTask {
+            let projectsHoldingTheAssembly () =
+                match symbolUse.Symbol.Assembly.FileName with
+                | Some assemblyPath -> ProjectFiltering.getProjectsReferencingAssembly assemblyPath currentDocument.Project.Solution
+                | None -> []
+
             match symbolUse.GetSymbolScope currentDocument with
 
             | Some SymbolScope.CurrentDocument ->
@@ -248,6 +253,8 @@ module internal SymbolHelpers =
                             for scopeProject in scopeProjects do
                                 yield scopeProject
                                 yield! scopeProject.GetDependentProjects()
+
+                            yield! projectsHoldingTheAssembly ()
                         ]
                         |> List.distinct
 
@@ -260,12 +267,9 @@ module internal SymbolHelpers =
             // Optimization: Only search projects that reference the specific assembly
             | None ->
                 let projectsToCheck =
-                    match symbolUse.Symbol.Assembly.FileName with
-                    | Some assemblyPath ->
-                        match ProjectFiltering.getProjectsReferencingAssembly assemblyPath currentDocument.Project.Solution with
-                        | [] -> Seq.toList currentDocument.Project.Solution.Projects
-                        | referencingProjects -> referencingProjects
-                    | None -> Seq.toList currentDocument.Project.Solution.Projects
+                    match projectsHoldingTheAssembly () with
+                    | [] -> Seq.toList currentDocument.Project.Solution.Projects
+                    | referencingProjects -> referencingProjects
 
                 do! getSymbolUsesInProjects (symbolUse.Symbol, currentDocument.Project, projectsToCheck, onFound)
         }
