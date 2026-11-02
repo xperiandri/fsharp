@@ -4,6 +4,7 @@
 module internal Microsoft.VisualStudio.FSharp.Editor.Extensions
 
 open System
+open System.Buffers
 open System.IO
 open System.Collections.Immutable
 open System.Collections.Generic
@@ -217,6 +218,22 @@ type SourceText with
         Array.init this.Lines.Count (fun i ->
             let line = this.Lines[i]
             text.AsMemory(line.Start, line.End - line.Start))
+
+    /// The slices point into a pooled copy of the text and are valid only until the callback returns.
+    member this.WithLinesAsMemory(f: ReadOnlyMemory<char>[] -> 'T) =
+        let buffer = ArrayPool<char>.Shared.Rent this.Length
+
+        try
+            this.CopyTo(0, buffer, 0, this.Length)
+
+            let lines =
+                Array.init this.Lines.Count (fun i ->
+                    let line = this.Lines[i]
+                    ReadOnlyMemory<char>(buffer, line.Start, line.End - line.Start))
+
+            f lines
+        finally
+            ArrayPool<char>.Shared.Return buffer
 
     member this.LineBreakAt(position: int) =
         let rec lineBreakOf (line: TextLine) =
