@@ -118,14 +118,14 @@ module FSharpFindUsagesService =
                     // would answer a compilation-wide lookup first, and the search would report its uses.
                     let ofDeclaringAssembly =
                         DocumentationCommentId.GetSymbolsForDeclarationId(docId, compilation)
-                        |> Seq.tryFind (fun symbol ->
+                        |> Seq.tryFindV (fun symbol ->
                             match symbol.ContainingAssembly with
                             | null -> false
                             | assembly -> String.Equals(assembly.Name, declaringAssembly, StringComparison.OrdinalIgnoreCase))
 
                     match ofDeclaringAssembly with
-                    | None -> return Seq.empty
-                    | Some symbol ->
+                    | ValueNone -> return Seq.empty
+                    | ValueSome symbol ->
                         let! referencedSymbols =
                             SymbolFinder.FindReferencesAsync(
                                 symbol,

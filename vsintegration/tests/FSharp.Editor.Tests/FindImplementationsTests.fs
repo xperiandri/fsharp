@@ -5,6 +5,7 @@ module FSharp.Editor.Tests.FindImplementationsTests
 
 open System
 open System.Collections
+open System.Collections.Immutable
 open System.IO
 open System.Reflection
 open System.Threading
@@ -98,7 +99,13 @@ let private solution =
 
     let assembly = RoslynTestHelpers.CompileToAssembly(library, checker)
 
-    RoslynTestHelpers.AddCSharpProject(librarySolution, "Consumer", csharpSource, library.GetProjectOptions checker, [ assembly ])
+    RoslynTestHelpers.AddCSharpProject(
+        librarySolution,
+        "Consumer",
+        csharpSource,
+        library.GetProjectOptions checker,
+        ImmutableArray.Create assembly
+    )
 
 let private findUsagesService =
     FSharpFindUsagesService() :> IFSharpFindUsagesService
