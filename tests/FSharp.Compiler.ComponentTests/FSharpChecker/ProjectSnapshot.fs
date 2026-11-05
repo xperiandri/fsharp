@@ -60,7 +60,7 @@ let private mainWithLib () =
 let private assertReferencesOnDisk (snapshot: FSharpProjectSnapshot) mainStamp libStamp =
     let libSnapshot =
         match snapshot.ReferencedProjects with
-        | [ FSharpReferencedProjectSnapshot.FSharpReference(_, lib) ] -> lib
+        | [| FSharpReferencedProjectSnapshot.FSharpReference(_, lib) |] -> lib
         | other -> failwith $"Expected one referenced project, got %A{other}"
 
     Assert.Equal<ReferenceOnDisk list>([ { Path = "MainRef.dll"; LastModified = mainStamp } ], snapshot.ReferencesOnDisk)
