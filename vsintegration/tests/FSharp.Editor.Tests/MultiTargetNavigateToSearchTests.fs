@@ -54,7 +54,6 @@ let private searchIn (project: Project) pattern =
     service.SearchProjectAsync(project, ImmutableArray.Empty, pattern, service.KindsProvided, CancellationToken.None).Result
     |> Seq.map _.Name
     |> Seq.filter ((=) pattern)
-    |> Seq.toList
 
 let private documentNamed (name: string) (project: Project) =
     project.Documents |> Seq.find (fun document -> document.Name.Contains name)
@@ -69,8 +68,8 @@ let private documentNamed (name: string) (project: Project) =
 let ``an instance reports a shared declaration on its own, and again once the parse is cached`` (instance: int) =
     let project = solution.GetProject instances[instance]
 
-    Assert.Equal<string list>([ "plainUse" ], searchIn project "plainUse")
-    Assert.Equal<string list>([ "plainUse" ], searchIn project "plainUse")
+    Assert.Equal<string>([ "plainUse" ], searchIn project "plainUse")
+    Assert.Equal<string>([ "plainUse" ], searchIn project "plainUse")
 
 /// The parse of a file that does hold directives is kept per define set, so reusing it across the instances
 /// must not leak the declaration into the instance that does not define FOO.
@@ -79,8 +78,8 @@ let ``a declaration behind a directive is reported only by the instance that def
     let plain = solution.GetProject instances[0]
     let foo = solution.GetProject instances[1]
 
-    Assert.Equal<string list>([ "fooUse" ], searchIn foo "fooUse")
-    Assert.Equal<string list>([], searchIn plain "fooUse")
+    Assert.Equal<string>([ "fooUse" ], searchIn foo "fooUse")
+    Assert.Empty(searchIn plain "fooUse")
 
 /// A file with no directives has its parse shared by every instance. When an edit gives it one, that shared
 /// parse is stale: the entry is keyed by the text version, so the edit is a different entry rather than a
@@ -98,5 +97,5 @@ let ``a declaration an edit puts behind a directive is reported by the instance 
     let plain = edited.GetProject instances[0]
 
     // The instance without FOO goes first: that order is what left the stale answer behind.
-    Assert.Equal<string list>([], searchIn plain "addedFoo")
-    Assert.Equal<string list>([ "addedFoo" ], searchIn foo "addedFoo")
+    Assert.Empty(searchIn plain "addedFoo")
+    Assert.Equal<string>([ "addedFoo" ], searchIn foo "addedFoo")
