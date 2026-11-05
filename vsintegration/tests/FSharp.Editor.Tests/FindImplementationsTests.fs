@@ -99,8 +99,9 @@ let private solution =
 
     let assembly = RoslynTestHelpers.CompileToAssembly(library, checker)
 
-    RoslynTestHelpers.AddCSharpProject(
+    RoslynTestHelpers.AddProject(
         librarySolution,
+        LanguageNames.CSharp,
         "Consumer",
         csharpSource,
         library.GetProjectOptions checker,
