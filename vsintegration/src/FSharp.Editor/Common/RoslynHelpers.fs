@@ -269,7 +269,7 @@ module internal OpenDeclarationHelper =
         let textBeforeDeclaration =
             sourceText.ToString(TextSpan(line.Start, column)).TrimEnd()
 
-        let openLine = margin + declaration + lineBreak
+        let openLine = $"{margin}{declaration}{lineBreak}"
 
         if textBeforeDeclaration.Length > 0 then
             TextChange(
