@@ -103,8 +103,7 @@ module FSharpFindUsagesService =
                 return spans |> Array.choose id
             }
 
-    /// A compilation's global namespace, where `DocumentationCommentId` looks, holds only the assemblies it
-    /// references without an alias, so the id is resolved from the namespace of the assembly itself.
+    // DocumentationCommentId alone searches only the unaliased references, and finds a consumer's namesake first.
     let private symbolOfId (docId: string) (assembly: IAssemblySymbol) =
         let names = docId.Substring(2).Split('(').[0].Split('.')
 
@@ -118,7 +117,6 @@ module FSharpFindUsagesService =
         |> Seq.collect _.GetMembers()
         |> Seq.tryFindV (fun candidate -> DocumentationCommentId.CreateDeclarationId(candidate).Split('~').[0] = docId)
 
-    /// Locations in a C# or VB project of the symbol with the given documentation comment id.
     let private findRoslynReferences (docId: string) (declaringAssembly: string) (project: Project) =
         cancellableTask {
             let! cancellationToken = CancellableTask.getCancellationToken ()
@@ -131,7 +129,8 @@ module FSharpFindUsagesService =
                 | compilation ->
                     let ofDeclaringAssembly =
                         compilation.SourceModule.ReferencedAssemblySymbols
-                        |> Seq.tryFindV (fun assembly -> String.Equals(assembly.Name, declaringAssembly, StringComparison.OrdinalIgnoreCase))
+                        |> Seq.tryFindV (fun assembly ->
+                            String.Equals(assembly.Name, declaringAssembly, StringComparison.OrdinalIgnoreCase))
                         |> ValueOption.bind (symbolOfId docId)
 
                     match ofDeclaringAssembly with
@@ -150,12 +149,9 @@ module FSharpFindUsagesService =
                 SymbolHelpers.searchThrottle.Release() |> ignore
         }
 
-    // Every search may build a compilation, and those cost memory, not just a core.
     [<Literal>]
     let private ConcurrentCompilations = 4
 
-    /// The uses in the C# and VB projects that reference the assembly of a project declaring the symbol,
-    /// each with the definition item to report them under.
     let private findCrossLanguageReferences (docId: string) (definitionItems: struct (FSharpDefinitionItem * Project) seq) =
         seq {
             for struct (definitionItem, declaringProject) in definitionItems do
@@ -291,8 +287,6 @@ module FSharpFindUsagesService =
             match! tryFindSymbolAtCaretAsync (document, position, userOp) with
             | ValueNone -> ()
             | ValueSome caret ->
-                let! cancellationToken = CancellableTask.getCancellationToken ()
-
                 let! declarations = reportDeclarationsAsync document context caret.Symbol caret.SymbolUse caret.Declaration
 
                 let onFound =
@@ -304,15 +298,17 @@ module FSharpFindUsagesService =
                         caret.Symbol.Ident.idText
                         context.OnReferenceFoundAsync
 
-                // Searched alongside the F# projects, reported after them.
                 let crossLanguageSearch =
                     match caret.SymbolUse.Symbol.DocumentationCommentId with
                     | ValueSome docId when not declarations.IsExternal && not caret.SymbolUse.Symbol.IsInternalToProject ->
-                        findCrossLanguageReferences docId declarations.DefinitionItems cancellationToken
-                    | _ -> Task.FromResult Seq.empty
+                        findCrossLanguageReferences docId declarations.DefinitionItems
+                    | _ -> CancellableTask.singleton Seq.empty
 
-                do! SymbolHelpers.findSymbolUses caret.SymbolUse document caret.CheckFileResults RelatedSymbolUseKind.AllInCode onFound
-                let! found = crossLanguageSearch
+                let! _, found =
+                    CancellableTask.parallelZip
+                        (SymbolHelpers.findSymbolUses caret.SymbolUse document caret.CheckFileResults RelatedSymbolUseKind.AllInCode onFound)
+                        crossLanguageSearch
+
                 do! reportCrossLanguageReferences found context.OnReferenceFoundAsync
         }
 
