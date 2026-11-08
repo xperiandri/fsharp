@@ -170,7 +170,7 @@ let rec private tryParameterPosition (pat: SynPat) (path: SyntaxVisitorPath) =
 
 let rec private tryMatchedExpression (pat: SynPat) (path: SyntaxVisitorPath) =
     match path with
-    | SyntaxNode.SynPat(SynPat.Paren _ | SynPat.Typed _ as wrapper) :: rest -> tryMatchedExpression wrapper rest
+    | SyntaxNode.SynPat(SynPat.Paren _ | SynPat.Typed _ | SynPat.As _ as wrapper) :: rest -> tryMatchedExpression wrapper rest
     | SyntaxNode.SynBinding(SynBinding(headPat = headPat; expr = body)) :: _ when isSame headPat pat -> ValueSome(struct (body, path))
     | SyntaxNode.SynMatchClause(SynMatchClause(pat = clausePat)) :: SyntaxNode.SynExpr(SynExpr.Match(expr = scrutinee) as matchExpr) :: rest when
         isSame clausePat pat
@@ -190,6 +190,7 @@ let private tryWholeArgument (pat: SynPat) (path: SyntaxVisitorPath) =
         match path with
         | SyntaxNode.SynPat(SynPat.Paren(pat = inner) | SynPat.Typed(pat = inner) as wrapper) :: rest when isSame inner pat ->
             outermost wrapper rest
+        | SyntaxNode.SynPat(SynPat.As _ as wrapper) :: rest -> outermost wrapper rest
         | _ -> struct (pat, path)
 
     let struct (argument, headPath) = outermost pat path
@@ -280,6 +281,17 @@ let private tryParameterPattern (tree: ParsedInput) (declaration: range) (group:
         tryNamedBinding tree declaration
         |> ValueOption.bind (fun struct (body, bodyPath) -> tryLambda body bodyPath)
         |> ValueOption.bind (fun struct (args, _, argsPath) -> parameterIn args argsPath))
+
+let rec private isStructCandidateAbbreviation (source: Source) (annotation: SynType) =
+    match stripParenTypes annotation with
+    | SynType.App(typeName = typeName) -> isStructCandidateAbbreviation source typeName
+    | SynType.LongIdent(SynLongIdent(id = ids)) ->
+        match List.tryLast ids |> Option.bind (symbolUseAt source) |> Option.map _.Symbol with
+        | Some(:? FSharpEntity as entity) when entity.IsFSharpAbbreviation ->
+            let abbreviated = entity.AbbreviatedType.StripAbbreviations()
+            abbreviated.IsTupleType || abbreviated.IsAnonRecordType
+        | _ -> false
+    | _ -> false
 
 let private hasName (name: string) (parameter: FSharpParameter) =
     parameter.Name
@@ -432,7 +444,10 @@ type private Engine(solution: Solution, kind: StructKind, toStruct: bool, userOp
         | ValueNone -> failed <- true
 
     member this.AddAnnotation (source: Source) (annotation: SynType) =
-        this.Add source (annotationChanges source.Text annotation)
+        if isStructCandidateAbbreviation source annotation then
+            failed <- true
+        else
+            this.Add source (annotationChanges source.Text annotation)
 
     member _.Enqueue (key: string option) (slot: Slot) =
         match key with
@@ -487,6 +502,9 @@ type private Engine(solution: Solution, kind: StructKind, toStruct: bool, userOp
         | SynPat.Named(ident = SynIdent(ident, _))
         | SynPat.LongIdent(longDotId = SynLongIdent(id = [ ident ]); argPats = SynArgPats.Pats []) -> this.EnqueueValue source ident
         | _ when kind.IsPat pat path -> this.AddOrFail source (kind.PatChanges source.Text toStruct pat path)
+        | SynPat.As(lhsPat = lhs; rhsPat = rhs) ->
+            this.IntoPattern source lhs (SyntaxNode.SynPat pat :: path)
+            this.IntoPattern source rhs (SyntaxNode.SynPat pat :: path)
         | _ -> ()
 
     member this.FlowOut (source: Source) (node: SynExpr) (path: SyntaxVisitorPath) =
@@ -587,6 +605,10 @@ type private Engine(solution: Solution, kind: StructKind, toStruct: bool, userOp
     member this.RetargetValue (source: Source) (struct (value, path): struct (SynExpr * SyntaxVisitorPath)) =
         this.Retarget source value path
 
+    member this.FromMatched (source: Source) (struct (matched, matchedPath): struct (SynExpr * SyntaxVisitorPath)) =
+        this.Retarget source matched matchedPath
+        this.FlowOut source matched matchedPath
+
     member this.RetargetResults (source: Source) (clauses: SynMatchClause list) (path: SyntaxVisitorPath) =
         for SynMatchClause(resultExpr = result) as clause in clauses do
             this.Retarget source result (SyntaxNode.SynMatchClause clause :: path)
@@ -606,6 +628,11 @@ type private Engine(solution: Solution, kind: StructKind, toStruct: bool, userOp
             |> List.exists (fun (SynMatchClause(pat = pat)) -> tryPatternIdent pat |> ValueOption.exists isDeclared)
             ->
             this.Retarget source scrutinee (node :: path)
+        | SyntaxNode.SynPat(SynPat.As(lhsPat = lhs; rhsPat = rhs) as pat) when
+            tryPatternIdent lhs |> ValueOption.exists isDeclared
+            || tryPatternIdent rhs |> ValueOption.exists isDeclared
+            ->
+            tryMatchedExpression pat path |> ValueOption.iter (this.FromMatched source)
         | SyntaxNode.SynPat(SynPat.Typed(pat = inner; targetType = annotation)) when tryPatternIdent inner |> ValueOption.exists isDeclared ->
             this.AddAnnotation source annotation
         | SyntaxNode.SynTypeDefn(SynTypeDefn(
@@ -704,7 +731,8 @@ type private Engine(solution: Solution, kind: StructKind, toStruct: bool, userOp
         | ValueSome(struct (SynPat.Tuple _ as parameter, parameterPath)) when not (kind.IsPat parameter parameterPath) -> false
         | ValueSome(struct (parameter, parameterPath)) ->
             match parameter with
-            | SynPat.Typed _ -> this.IntoPattern definition parameter parameterPath
+            | SynPat.Typed _
+            | SynPat.As _ -> this.IntoPattern definition parameter parameterPath
             | _ when kind.IsPat parameter parameterPath ->
                 this.AddOrFail definition (kind.PatChanges definition.Text toStruct parameter parameterPath)
             | _ -> ()
@@ -755,7 +783,7 @@ type private Engine(solution: Solution, kind: StructKind, toStruct: bool, userOp
                 this.AddAnnotation source annotation
 
             match tryMatchedExpression node path, tryWholeArgument node path with
-            | ValueSome(struct (matched, matchedPath)), _ -> this.Retarget source matched matchedPath
+            | ValueSome matched, _ -> this.FromMatched source matched
             | ValueNone, ValueSome(struct (name, group)) -> this.EnqueueParameter source name group ValueNone
             | ValueNone, ValueNone -> ()
         | CaretNode.Type(node, annotated, isWholeAnnotation) ->
@@ -835,28 +863,8 @@ let private isInQuotation (caretNode: CaretNode) =
         | SyntaxNode.SynExpr(SynExpr.Quote _) -> true
         | _ -> false)
 
-let private conversionAction
-    (document: Document)
-    (kind: StructKind)
-    (caretNode: CaretNode)
-    (toStructTitle: unit -> string)
-    (toReferenceTitle: unit -> string)
-    (userOpName: string)
-    =
-    let isStruct = kind.IsStruct caretNode
-    let title = if isStruct then toReferenceTitle () else toStructTitle ()
-
-    let changedSolution =
-        cancellableTask {
-            let! converted = Engine(document.Project.Solution, kind, not isStruct, userOpName).Run(document, caretNode)
-            return converted |> ValueOption.defaultValue document.Project.Solution
-        }
-
-    CodeAction.Create(
-        title,
-        Func<CancellationToken, Task<Solution>>(fun cancellationToken -> CancellableTask.start cancellationToken changedSolution),
-        title
-    )
+let private conversionAction (title: string) (solution: Solution) =
+    CodeAction.Create(title, Func<CancellationToken, Task<Solution>>(fun _ -> Task.FromResult solution), title)
 
 let registerConversion
     (context: CodeRefactoringContext)
@@ -891,6 +899,13 @@ let registerConversion
 
             match found with
             | ValueSome caretNode when not (isInQuotation caretNode) && canChange kind sourceText caretNode ->
-                context.RegisterRefactoring(conversionAction document kind caretNode toStructTitle toReferenceTitle userOpName)
+                let isStruct = kind.IsStruct caretNode
+                let! converted = Engine(document.Project.Solution, kind, not isStruct, userOpName).Run(document, caretNode)
+
+                match converted with
+                | ValueSome solution ->
+                    let title = if isStruct then toReferenceTitle () else toStructTitle ()
+                    context.RegisterRefactoring(conversionAction title solution)
+                | ValueNone -> ()
             | _ -> ()
     }
