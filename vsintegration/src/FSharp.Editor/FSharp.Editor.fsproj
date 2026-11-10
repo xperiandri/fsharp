@@ -254,6 +254,12 @@
     <HasProgressionAssemblies Condition="Exists('$(ProgressionAssemblyDirectory)Microsoft.VisualStudio.Progression.Interfaces.dll')">true</HasProgressionAssemblies>
   </PropertyGroup>
 
+  <!-- Those assemblies are built against the Microsoft.VisualStudio.Threading of the Visual Studio that ships them, which can be
+       newer than the package this project compiles against. Visual Studio unifies the two at run time, so MSB3277 is no error here. -->
+  <PropertyGroup Condition="'$(HasProgressionAssemblies)' == 'true'">
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);MSB3277</MSBuildWarningsAsMessages>
+  </PropertyGroup>
+
   <ItemGroup Condition="'$(HasProgressionAssemblies)' == 'true'">
     <Reference Include="Microsoft.VisualStudio.Progression.Interfaces">
       <HintPath>$(ProgressionAssemblyDirectory)Microsoft.VisualStudio.Progression.Interfaces.dll</HintPath>
