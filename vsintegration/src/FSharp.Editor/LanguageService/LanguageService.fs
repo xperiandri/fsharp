@@ -412,7 +412,7 @@ type internal FSharpPackage() as this =
     override this.Dispose(disposing: bool) =
         if disposing then
             settingsLifetime |> Option.iter _.Dispose()
-#if DEBUG
+#if DEBUG1
             flushTelemetry ()
 #endif
         base.Dispose(disposing: bool)
