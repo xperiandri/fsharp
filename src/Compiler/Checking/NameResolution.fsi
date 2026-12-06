@@ -459,7 +459,7 @@ type TcSymbolUseData =
 type internal TcSymbolUses =
 
     /// Get all the uses of a particular item within the file
-    member GetUsesOfSymbol: item: Item * ?relatedSymbolKinds: RelatedSymbolUseKind -> TcSymbolUseData[]
+    member GetUsesOfSymbol: item: Item * [<Struct>] ?relatedSymbolKinds: RelatedSymbolUseKind -> TcSymbolUseData[]
 
     /// All the uses of all items within the file
     member AllUsesOfSymbols: TcSymbolUseData[][]

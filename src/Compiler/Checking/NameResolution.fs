@@ -2377,8 +2377,8 @@ type TcSymbolUses(g, capturedNameResolutions: ResizeArray<CapturedNameResolution
     let capturedRelatedSymbolUses = ()
     do capturedRelatedSymbolUses // don't capture this!
 
-    member _.GetUsesOfSymbol(item, ?relatedSymbolKinds: RelatedSymbolUseKind) =
-        let kinds = defaultArg relatedSymbolKinds RelatedSymbolUseKind.None
+    member _.GetUsesOfSymbol(item, [<Struct>] ?relatedSymbolKinds: RelatedSymbolUseKind) =
+        let kinds = relatedSymbolKinds |> ValueOption.defaultValue RelatedSymbolUseKind.None
         [| for symbolUseChunk in allUsesOfSymbols do
             for symbolUse in symbolUseChunk do
                 if protectAssemblyExploration false (fun () -> ItemsAreEffectivelyEqual g item symbolUse.ItemWithInst.Item) then
