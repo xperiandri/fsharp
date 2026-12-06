@@ -39,8 +39,12 @@ type internal DocumentFocus =
 
 module internal CopilotSymbolQuery =
 
+    /// What Copilot's own symbol provider asks its index for.
     [<Literal>]
-    let private MaxMentions = 20
+    let private MaxMentions = 1000
+
+    [<Literal>]
+    let private EnoughNames = 20
 
     [<Literal>]
     let private MaxDeclarations = 4
@@ -57,10 +61,20 @@ module internal CopilotSymbolQuery =
 
     let private parallelism = max 1 (Environment.ProcessorCount - 1)
 
-    let private matcherFor (cache: FSharpNavigableItemsCache) (searchText: string) =
-        match searchText with
-        | "" -> fun (_: NavigableItem) -> ValueSome(PatternMatch(PatternMatchKind.Exact, false, false))
-        | searchText -> cache.CreateMatcherFor searchText
+    let private matcherFor (cache: FSharpNavigableItemsCache) (search: CopilotSymbolMapping.MentionSearch) =
+        let tryMatch =
+            match search.Text with
+            | "" -> fun (_: NavigableItem) -> ValueSome(PatternMatch(PatternMatchKind.Exact, false, false))
+            | text -> cache.CreateMatcherFor text
+
+        match search.Kind with
+        | ValueNone -> tryMatch
+        | ValueSome kind ->
+            fun (item: NavigableItem) ->
+                if CopilotSymbolMapping.symbolContextType item.Kind = kind then
+                    tryMatch item
+                else
+                    ValueNone
 
     let private fsharpDocuments (solution: Solution) =
         solution.Projects |> Seq.where _.IsFSharp |> Seq.collect _.Documents
@@ -231,17 +245,17 @@ module internal CopilotSymbolQuery =
         (openDocumentIds: DocumentId seq)
         (focus: EditorFocus voption)
         (solution: Solution)
-        (searchTexts: string[])
+        (searches: CopilotSymbolMapping.MentionSearch[])
         =
         cancellableTask {
             let openIds = HashSet openDocumentIds
 
             let queries =
-                searchTexts
-                |> Array.map (fun text ->
+                searches
+                |> Array.map (fun search ->
                     struct {|
-                        TryMatch = matcherFor cache text
-                        SolutionWide = text.Length >= MinSolutionWideSearchLength
+                        TryMatch = matcherFor cache search
+                        SolutionWide = search.Text.Length >= MinSolutionWideSearchLength
                         Hits = ResizeArray<Hit>()
                         Names = HashSet StringComparer.Ordinal
                     |})
@@ -282,7 +296,7 @@ module internal CopilotSymbolQuery =
 
                         if query.SolutionWide then
                             for hit in hits do
-                                if query.Names.Count < MaxMentions then
+                                if query.Names.Count < EnoughNames then
                                     query.Names.Add hit.Name |> ignore
 
                     match focus with
@@ -294,7 +308,7 @@ module internal CopilotSymbolQuery =
                     | _ -> ())
 
             let enough () =
-                lock gate (fun () -> solutionWide |> Array.forall (fun query -> query.Names.Count >= MaxMentions))
+                lock gate (fun () -> solutionWide |> Array.forall (fun query -> query.Names.Count >= EnoughNames))
 
             do! scanTiers cache openIds solution ColdSearchBudgetMs enough collect
 
@@ -307,7 +321,7 @@ module internal CopilotSymbolQuery =
                 queries
                 |> Array.map (fun query ->
                     let seen = HashSet StringComparer.Ordinal
-                    let mentions = ResizeArray MaxMentions
+                    let mentions = ResizeArray()
 
                     let ranked =
                         query.Hits
@@ -321,6 +335,16 @@ module internal CopilotSymbolQuery =
                             mentions.Add(struct (hit.Item, hit.Document, focus))
 
                     mentions.ToArray())
+        }
+
+    /// Copilot stops asking a provider for the rest of the session once a query fails with anything but a cancellation.
+    let withFallback (fallback: 'T) (computation: CancellableTask<'T>) =
+        cancellableTask {
+            try
+                return! computation
+            with ex when not (ex :? OperationCanceledException) ->
+                DebugHelpers.FSharpOutputPane.logExceptionWithContext (ex, "Answering a Copilot mention query")
+                return fallback
         }
 
     let private declarationsFound
@@ -592,30 +616,31 @@ type internal FSharpCopilotContextProvider
         )
         :> CopilotQueriedMention
 
-    let mentionsFor (searchTexts: string voption[]) =
+    let mentionsFor (searches: CopilotSymbolMapping.MentionSearch voption[]) =
         cancellableTask {
-            match workspace, searchTexts |> Seq.chooseV id |> Seq.distinct |> Seq.toArray with
+            match workspace, searches |> Seq.chooseV id |> Seq.distinct |> Seq.toArray with
             | null, _
-            | _, [||] -> return Array.create searchTexts.Length noMentions
+            | _, [||] -> return Array.create searches.Length noMentions
             | workspace, distinct ->
                 let! focus = editorFocus ()
 
                 let! hits = CopilotSymbolQuery.search cache (workspace.GetOpenDocumentIds()) focus workspace.CurrentSolution distinct
 
-                let byText = Dictionary(StringComparer.Ordinal)
+                let bySearch = Dictionary(HashIdentity.Structural)
 
                 for index in 0 .. distinct.Length - 1 do
-                    byText[distinct[index]] <-
+                    bySearch[distinct[index]] <-
                         hits[index]
                         |> Array.map (fun (struct (item, document, focus)) -> mentionFor item document focus)
                         :> IReadOnlyCollection<CopilotQueriedMention>
 
                 return
-                    searchTexts
+                    searches
                     |> Array.map (function
-                        | ValueSome text -> byText[text]
+                        | ValueSome search -> bySearch[search]
                         | ValueNone -> noMentions)
         }
+        |> CopilotSymbolQuery.withFallback (Array.create searches.Length noMentions)
 
     let fullyQualifiedNameOf inputs =
         CopilotSymbolMapping.textOf CopilotSymbolMapping.FullyQualifiedNameInput inputs
@@ -678,7 +703,7 @@ type internal FSharpCopilotContextProvider
 
     interface ICopilotMentionQueryable with
         member _.QueryMentionAsync(query, cancellationToken) : Task<IReadOnlyCollection<CopilotQueriedMention>> =
-            mentionsFor [| CopilotSymbolMapping.searchTextOf query |]
+            mentionsFor [| CopilotSymbolMapping.searchOf query |]
             |> CancellableTask.map Array.head
             |> CancellableTask.start cancellationToken
 
@@ -718,6 +743,6 @@ type internal FSharpCopilotContextProvider
 
     interface ICopilotMentionBatchQueryable with
         member _.QueryMentionBatchAsync(queries, cancellationToken) : Task<IReadOnlyList<IReadOnlyCollection<CopilotQueriedMention>>> =
-            mentionsFor (queries |> Seq.map CopilotSymbolMapping.searchTextOf |> Seq.toArray)
+            mentionsFor (queries |> Seq.map CopilotSymbolMapping.searchOf |> Seq.toArray)
             |> CancellableTask.map (fun mentions -> mentions :> IReadOnlyList<IReadOnlyCollection<CopilotQueriedMention>>)
             |> CancellableTask.start cancellationToken
