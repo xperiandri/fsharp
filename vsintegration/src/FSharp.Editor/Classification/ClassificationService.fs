@@ -504,7 +504,8 @@ type internal FSharpClassificationService(provider: string, options: EditorOptio
                                     addSemanticClassificationByLookup sourceText textSpan classification.Lookup result
                                 | _ ->
                                     match! classifyOpenDocument document.Id version (classifyWholeFile document version sourceText) with
-                                    | ValueSome classification -> addSemanticClassificationByLookup sourceText textSpan classification.Lookup result
+                                    | ValueSome classification ->
+                                        addSemanticClassificationByLookup sourceText textSpan classification.Lookup result
                                     | ValueNone -> addLastGood document.Id sourceText textSpan result
 
                             outcome <- "completed"

@@ -142,10 +142,7 @@ type SemanticClassificationServiceTests() =
     let classifyWith (ct: CancellationToken) (document: Document) (span: TextSpan) =
         let result = ResizeArray<ClassifiedSpan>()
 
-        createClassificationService()
-            .AddSemanticClassificationsAsync(document, span, result, ct)
-            .GetAwaiter()
-            .GetResult()
+        createClassificationService().AddSemanticClassificationsAsync(document, span, result, ct).GetAwaiter().GetResult()
 
         List.ofSeq result
 
