@@ -67,12 +67,12 @@ module internal FSharpEnvironment =
     //     - default F# binaries directory in service.fs (REVIEW: check this)
     //     - default location of fsi.exe in FSharp.VS.FSI.dll (REVIEW: check this)
     //     - default F# binaries directory in (project system) Project.fs
-    let BinFolderOfDefaultFSharpCompiler (probePoint: string option) =
+    let BinFolderOfDefaultFSharpCompilerUsingEnvironment (getEnvironmentVariable: string -> string | null) (probePoint: string option) =
         // Check for an app.config setting to redirect the default compiler location
         // Like fsharp-compiler-location
         try
             // We let you set FSHARP_COMPILER_BIN. I've rarely seen this used and its not documented in the install instructions.
-            match Environment.GetEnvironmentVariable("FSHARP_COMPILER_BIN") with
+            match getEnvironmentVariable "FSHARP_COMPILER_BIN" with
             | result when not (String.IsNullOrWhiteSpace result) -> Some !!result
             | _ ->
                 let safeExists f =
@@ -95,6 +95,9 @@ module internal FSharpEnvironment =
                     | Some path -> Some path
         with e ->
             None
+
+    let BinFolderOfDefaultFSharpCompiler (probePoint: string option) =
+        BinFolderOfDefaultFSharpCompilerUsingEnvironment Environment.GetEnvironmentVariable probePoint
 
     // Specify the tooling-compatible fragments of a path such as:
     //     typeproviders/fsharp41/net461/MyProvider.DesignTime.dll
@@ -345,14 +348,14 @@ module internal FSharpEnvironment =
             | _ ->
                 // Probe for netsdk install, dotnet. and dotnet.exe is a constant offset from the location of System.Int32
                 let candidate =
-                    let assemblyLocation =
-                        Path.GetDirectoryName(typeof<Int32>.GetTypeInfo().Assembly.Location)
+                    // The location is empty when System.Int32 is bundled in a self-contained single-file application
+                    match Path.GetDirectoryName(typeof<Int32>.GetTypeInfo().Assembly.Location) with
+                    | Null -> None
+                    | NonNull assemblyDir -> Some(Path.GetFullPath(Path.Combine(assemblyDir, "..", "..", "..", dotnet)))
 
-                    Path.GetFullPath(Path.Combine(!!assemblyLocation, "..", "..", "..", dotnet))
-
-                if fileExists candidate then
-                    Some candidate
-                else
+                match candidate with
+                | Some candidate when fileExists candidate -> Some candidate
+                | _ ->
                     match probePathForDotnetHost () with
                     | Some f -> Some(Path.Combine(f, dotnet))
                     | None -> getDotnetGlobalHostPath ()

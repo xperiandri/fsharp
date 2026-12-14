@@ -14,6 +14,7 @@ open System.Text
 open Internal.Utilities
 open FSharp.Compiler.AbstractIL.IL
 open Internal.Utilities.Library
+open FSharp.Compiler.Diagnostics
 open FSharp.Compiler.DiagnosticsLogger
 open FSharp.Compiler.IO
 
@@ -121,6 +122,10 @@ type PdbMethodData =
 /// A pre-serialized CustomDebugInformation row (kind GUID + blob) to attach to a method
 /// definition row in the portable PDB.
 type PdbMethodCustomDebugInfo = { KindGuid: Guid; Blob: byte[] }
+
+/// A pre-serialized CustomDebugInformation row (kind GUID + blob) to attach to the
+/// module definition row in the portable PDB.
+type PdbModuleCustomDebugInfo = { KindGuid: Guid; Blob: byte[] }
 
 module SequencePoint =
     let orderBySource sp1 sp2 =
@@ -317,10 +322,9 @@ let pdbGetDebugInfo
 let getDebugFileName outfile =
     (FileSystemUtils.chopExtension outfile) + ".pdb"
 
-let sortMethods info =
-    reportTime (sprintf "PDB: Defined %d documents" info.Documents.Length)
+let sortMethods (phaseTimer: Activity.Profiling.PhaseTimer) info =
+    phaseTimer.Next $"PDB: Sort %d{info.Methods.Length} methods"
     Array.sortInPlaceBy (fun x -> x.MethToken) info.Methods
-    reportTime (sprintf "PDB: Sorted %d methods" info.Methods.Length)
     ()
 
 let getRowCounts tableRowCounts =
@@ -342,14 +346,18 @@ let scopeSorter (scope1: PdbMethodScope) (scope2: PdbMethodScope) =
 
 type PortablePdbGenerator
     (
+        phaseTimer: Activity.Profiling.PhaseTimer,
         embedAllSource: bool,
         embedSourceList: string list,
         sourceLink: string,
         checksumAlgorithm,
         info: PdbData,
         pathMap: PathMap,
+        moduleCustomDebugInfoRows: PdbModuleCustomDebugInfo list,
         methodCustomDebugInfoRows: Map<string, PdbMethodCustomDebugInfo list>
     ) =
+
+    do phaseTimer.Next $"PDB: Define %d{info.Documents.Length} documents"
 
     // Deterministic: build the Document table in a stable order by mapped file path,
     // but preserve the original-document-index -> handle mapping by filename.
@@ -481,6 +489,14 @@ type PortablePdbGenerator
                 ModuleDefinitionHandle.op_Implicit EntityHandle.ModuleDefinition,
                 metadata.GetOrAddGuid sourceLinkId,
                 metadata.GetOrAddBlob(ms.ToArray())
+            )
+            |> ignore
+
+        for cdiRow in moduleCustomDebugInfoRows |> List.sortBy (fun row -> row.KindGuid) do
+            metadata.AddCustomDebugInformation(
+                ModuleDefinitionHandle.op_Implicit EntityHandle.ModuleDefinition,
+                metadata.GetOrAddGuid cdiRow.KindGuid,
+                metadata.GetOrAddBlob cdiRow.Blob
             )
             |> ignore
 
@@ -832,7 +848,8 @@ type PortablePdbGenerator
         | Some scope -> writeMethodScopes minfo.MethToken scope
 
     member _.Emit() =
-        sortMethods info
+        sortMethods phaseTimer info
+        phaseTimer.Next "PDB: Create"
         metadata.SetCapacity(TableIndex.MethodDebugInformation, info.Methods.Length)
 
         defineModuleImportScope ()
@@ -871,20 +888,31 @@ type PortablePdbGenerator
         let contentId = serializer.Serialize blobBuilder
         let portablePdbStream = new MemoryStream()
         blobBuilder.WriteContentTo portablePdbStream
-        reportTime "PDB: Created"
         (portablePdbStream.Length, contentId, portablePdbStream, algorithmName, contentHash)
 
 let generatePortablePdb
+    (phaseTimer: Activity.Profiling.PhaseTimer)
     (embedAllSource: bool)
     (embedSourceList: string list)
     (sourceLink: string)
     checksumAlgorithm
     (info: PdbData)
     (pathMap: PathMap)
+    (moduleCustomDebugInfoRows: PdbModuleCustomDebugInfo list)
     (methodCustomDebugInfoRows: Map<string, PdbMethodCustomDebugInfo list>)
     =
     let generator =
-        PortablePdbGenerator(embedAllSource, embedSourceList, sourceLink, checksumAlgorithm, info, pathMap, methodCustomDebugInfoRows)
+        PortablePdbGenerator(
+            phaseTimer,
+            embedAllSource,
+            embedSourceList,
+            sourceLink,
+            checksumAlgorithm,
+            info,
+            pathMap,
+            moduleCustomDebugInfoRows,
+            methodCustomDebugInfoRows
+        )
 
     generator.Emit()
 
