@@ -38,7 +38,7 @@ module FSharpFindUsagesService =
         cancellableTask {
             let! cancellationToken = CancellableTask.getCancellationToken ()
             let! sourceText = doc.GetTextAsync(cancellationToken)
-            let classifier = FSharpClassificationService() :> IFSharpClassificationService
+            let classifier = ClassifiedReferenceLine.classifierFor doc
 
             let definitionItem =
                 if isExternal then
