@@ -175,7 +175,7 @@ let private inferredProject =
     )
 
 let private inferredSolution, inferredPlainId =
-    let solution, instances =
+    let struct (solution, instances) =
         RoslynTestHelpers.CreateMultiTargetSolution(
             inferredProject,
             [
