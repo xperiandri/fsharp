@@ -13,8 +13,6 @@ open FSharp.Compiler
 open FSharp.Compiler.CodeAnalysis
 open FSharp.Compiler.CodeAnalysis.ProjectSnapshot
 open FSharp.Compiler.Symbols
-open FSharp.Compiler.Syntax
-open FSharp.Compiler.SyntaxTrivia
 open FSharp.Compiler.BuildGraph
 
 open CancellableTasks
@@ -742,73 +740,6 @@ type Document with
                 )
         }
 
-let rec private definesTestedBy expr =
-    seq {
-        match expr with
-        | IfDirectiveExpression.And(left, right)
-        | IfDirectiveExpression.Or(left, right) ->
-            yield! definesTestedBy left
-            yield! definesTestedBy right
-        | IfDirectiveExpression.Not expr -> yield! definesTestedBy expr
-        | IfDirectiveExpression.Ident name -> yield name
-    }
-
-/// Whether the file can parse differently under the given defines: it tests one of them in a
-/// conditional directive. A file whose `#if` only tests defines the two instances share compiles to
-/// the same tree in both, however many directives it has.
-let private dependsOnDefines (defines: string Set) (parseTree: ParsedInput) =
-    let directives =
-        match parseTree with
-        | ParsedInput.ImplFile file -> file.Trivia.ConditionalDirectives
-        | ParsedInput.SigFile file -> file.Trivia.ConditionalDirectives
-
-    directives
-    |> List.exists (function
-        | ConditionalDirectiveTrivia.If(expr, _)
-        | ConditionalDirectiveTrivia.Elif(expr, _) -> definesTestedBy expr |> Seq.exists defines.Contains
-        | ConditionalDirectiveTrivia.Else _
-        | ConditionalDirectiveTrivia.EndIf _ -> false)
-
-/// The files two instances of one project compile identically, counting from the first. F# reads a
-/// name's meaning from the files ahead of it, so a file that follows one parsing differently can
-/// resolve differently however plain it looks itself - the shared run ends at the first such file.
-let private identicallyCompiledPrefix
-    differingDefines
-    (documentsByPath: Dictionary<string, Document>)
-    (sourceFiles: string array)
-    (searchedSourceFiles: string array)
-    userOpName
-    =
-    cancellableTask {
-        let mutable index = 0
-        let mutable diverged = false
-
-        while not diverged && index < sourceFiles.Length do
-            let path = sourceFiles[index]
-
-            let! compilesTheSame =
-                if
-                    index >= searchedSourceFiles.Length
-                    || not (String.Equals(path, searchedSourceFiles[index], StringComparison.OrdinalIgnoreCase))
-                then
-                    CancellableTask.singleton false
-                elif Set.isEmpty differingDefines then
-                    CancellableTask.singleton true
-                else
-                    match documentsByPath.TryGetValue path with
-                    | true, document ->
-                        document.GetFSharpParseResultsAsync userOpName
-                        |> CancellableTask.map (fun parseResults -> not (dependsOnDefines differingDefines parseResults.ParseTree))
-                    | _ -> CancellableTask.singleton false
-
-            if compilesTheSame then
-                index <- index + 1
-            else
-                diverged <- true
-
-        return HashSet(Seq.truncate index sourceFiles, StringComparer.OrdinalIgnoreCase)
-    }
-
 /// How many documents of one project a search keeps in flight. The throttle it shares with the other
 /// projects decides how many of those actually run.
 [<Literal>]
@@ -816,19 +747,12 @@ let private WorkersPerProject = 4
 
 type Project with
 
-    /// Find F# references in the given project. When `searchedInstance` is another target-framework
-    /// instance of the same project file that has already been searched, the leading files both
-    /// compile identically are left to it; the search starts at the first file that can differ and
-    /// covers everything after it.
+    /// Find F# references in the given project. Every target-framework instance of a project file is
+    /// searched in full: what a file's names mean depends on the references of the instance as much as
+    /// on its text, so no file can be left to another instance.
     member this.FindFSharpReferencesAsync
-        (
-            symbol: FSharpSymbol,
-            projectSnapshot: FSharpProjectSnapshot voption,
-            searchedInstance: Project voption,
-            throttle: SemaphoreSlim,
-            onFound,
-            userOpName
-        ) =
+        (symbol: FSharpSymbol, projectSnapshot: FSharpProjectSnapshot voption, throttle: SemaphoreSlim, onFound, userOpName)
+        =
         cancellableTask {
             let declarationDocument =
                 symbol.SignatureLocation
@@ -859,31 +783,6 @@ type Project with
                     }
                 | _ -> CancellableTask.singleton Set.empty
 
-            // Only the defines one instance has and the other lacks can make a shared file parse
-            // differently; the ones they agree on cannot, however many directives test them.
-            let optionsOf (project: Project) =
-                getFSharpOptionsForProject project
-                |> CancellableTask.map (fun (_, _, parsingOptions: FSharpParsingOptions, options: FSharpProjectOptions) ->
-                    Set parsingOptions.ConditionalDefines, options.SourceFiles)
-
-            let! alreadyCovered =
-                match searchedInstance with
-                | ValueNone -> CancellableTask.singleton (HashSet<string> StringComparer.OrdinalIgnoreCase)
-                | ValueSome instance ->
-                    cancellableTask {
-                        let! defines, sourceFiles = optionsOf this
-                        let! searchedDefines, searchedSourceFiles = optionsOf instance
-
-                        let differingDefines = (defines - searchedDefines) + (searchedDefines - defines)
-
-                        let documentsByPath = Dictionary(StringComparer.OrdinalIgnoreCase)
-
-                        for document in this.Documents do
-                            documentsByPath[document.FilePath] <- document
-
-                        return! identicallyCompiledPrefix differingDefines documentsByPath sourceFiles searchedSourceFiles userOpName
-                    }
-
             let search (document: Document) =
                 cancellableTask {
                     let! ct = CancellableTask.getCancellationToken ()
@@ -899,8 +798,7 @@ type Project with
                 this.Documents
                 |> Seq.filter (fun document ->
                     isFSharpSourceFile document.FilePath
-                    && not (canSkipDocuments.Contains document.FilePath)
-                    && not (alreadyCovered.Contains document.FilePath))
+                    && not (canSkipDocuments.Contains document.FilePath))
                 // Workers take the next document when they free up. Starting one task per document
                 // instead would leave every document of the solution parked on the throttle at once.
                 |> CancellableTask.forEachThrottled WorkersPerProject search

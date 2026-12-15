@@ -71,44 +71,11 @@ module internal SymbolHelpers =
             return symbolUses
         }
 
-    /// Ranks the target-framework instances of a project file: the one the current document lives in,
-    /// then those in its dependency closure, whose references resolve the symbol the same way.
-    let private rankInstances (currentProject: Project) =
-        let graph = currentProject.Solution.GetProjectDependencyGraph()
-
-        let related =
-            HashSet
-                [
-                    yield! graph.GetProjectsThatThisProjectTransitivelyDependsOn currentProject.Id
-                    yield! graph.GetProjectsThatTransitivelyDependOnThisProject currentProject.Id
-                ]
-
-        fun (project: Project) ->
-            if project.Id = currentProject.Id then 0
-            elif related.Contains project.Id then 1
-            else 2
-
-    /// One search per project file: the best-ranked target-framework instance is searched in full,
-    /// the others only where their sources can differ from it.
-    let private groupInstances (currentProject: Project) (projects: Project seq) =
-        let rank = rankInstances currentProject
-
-        seq {
-            for _, instances in projects |> Seq.groupBy _.FilePath do
-                let instances = Seq.toArray instances
-                // Ordering the rest buys nothing, and ranking every instance of the solution at once
-                // measures slower than one pass per group.
-                let primary = Array.minBy rank instances
-                struct (primary, instances |> Seq.filter (fun instance -> instance.Id <> primary.Id))
-        }
-
     /// One core is left to the thread that has to stay responsive: every search shares this budget,
     /// including the C# and Visual Basic searches that run alongside the F# ones.
     let searchThrottle = new SemaphoreSlim(max 1 (Environment.ProcessorCount - 1))
 
-    let getSymbolUsesInProjects
-        (symbol: FSharpSymbol, currentProject: Project, projects: Project list, onFound: Document -> range seq -> CancellableTask<unit>)
-        =
+    let getSymbolUsesInProjects (symbol: FSharpSymbol, projects: Project list, onFound: Document -> range seq -> CancellableTask<unit>) =
         match projects |> List.filter _.IsFSharp with
         | [] -> CancellableTask.singleton ()
         | firstProject :: _ as projects ->
@@ -117,12 +84,6 @@ module internal SymbolHelpers =
             // TODO: this needs to use already boxed boolean instead of boxing it every time.
             let props =
                 [| nameof isFastFindReferencesEnabled, isFastFindReferencesEnabled :> obj |]
-
-            let groups =
-                if isFastFindReferencesEnabled then
-                    groupInstances currentProject projects
-                else
-                    seq { for project in projects -> struct (project, Seq.empty) }
 
             cancellableTask {
                 // TODO: this needs to be a single event with a duration
@@ -156,20 +117,14 @@ module internal SymbolHelpers =
                         CancellableTask.singleton ValueNone
 
                 // Started, not awaited: the next project's snapshot is built while this one searches.
-                let startSearching (project: Project) snapshot searchedInstance =
+                let startSearching (project: Project) snapshot =
                     searches.Add(
-                        project.FindFSharpReferencesAsync
-                            (symbol, snapshot, searchedInstance, searchThrottle, onFound, "getSymbolUsesInProjects")
-                            ct
+                        project.FindFSharpReferencesAsync (symbol, snapshot, searchThrottle, onFound, "getSymbolUsesInProjects") ct
                     )
 
-                for struct (primary, secondaries) in groups do
-                    let! snapshot = snapshotFor primary
-                    startSearching primary snapshot ValueNone
-
-                    for secondary in secondaries do
-                        let! snapshot = snapshotFor secondary
-                        startSearching secondary snapshot (ValueSome primary)
+                for project in projects do
+                    let! snapshot = snapshotFor project
+                    startSearching project snapshot
 
                 do! Task.WhenAll searches
 
@@ -258,7 +213,7 @@ module internal SymbolHelpers =
                         ]
                         |> List.distinct
 
-                do! getSymbolUsesInProjects (symbolUse.Symbol, currentDocument.Project, projectsToCheck, onFound)
+                do! getSymbolUsesInProjects (symbolUse.Symbol, projectsToCheck, onFound)
 
                 if relatedSymbolKinds.HasFlag RelatedSymbolUseKind.XmlDocParameter then
                     do! findXmlDocUsesInDeclaringFiles symbolUse.Symbol currentDocument onFound
@@ -271,7 +226,7 @@ module internal SymbolHelpers =
                     | [] -> Seq.toList currentDocument.Project.Solution.Projects
                     | referencingProjects -> referencingProjects
 
-                do! getSymbolUsesInProjects (symbolUse.Symbol, currentDocument.Project, projectsToCheck, onFound)
+                do! getSymbolUsesInProjects (symbolUse.Symbol, projectsToCheck, onFound)
         }
 
     let getSymbolUses
