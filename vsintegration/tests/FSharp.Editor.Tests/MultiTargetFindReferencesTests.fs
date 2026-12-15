@@ -2,7 +2,7 @@
 
 /// Projects loaded as two target-framework instances each. In the first, `plain` compiles without
 /// the fourth file and without FOO, `foo` compiles everything with FOO defined, and both define
-/// COMMON; the second pair differs only on FOO.
+/// COMMON; the second pair differs only on FOO, the third only in the assembly it references.
 module FSharp.Editor.Tests.MultiTargetFindReferencesTests
 
 open System
@@ -211,3 +211,146 @@ let ``a file without directives is searched when an earlier file changes what it
         ]
 
     Assert.Contains(inferredProject.GetFilePath "Consumer", files)
+
+let private widgetApi (name: string) (members: string) =
+    let api =
+        SyntheticProject.Create(
+            name,
+            { sourceFile "Api" [] with
+                Source = $"namespace Api\n\ntype Widget() =\n    member _.Other = 0\n{members}"
+            }
+        )
+
+    { api with AutoAddModules = false }
+
+let private apiOld = widgetApi "ApiOld" ""
+let private apiNew = widgetApi "ApiNew" "    member _.ReadValue() = 7\n"
+
+let private build (api: SyntheticProject) =
+    let checker = api.SaveAndCheck()
+    let options = api.GetProjectOptions checker
+
+    let diagnostics, error =
+        checker.Compile
+            [|
+                "fsc.exe"
+                yield! options.OtherOptions
+                "--target:library"
+                $"-o:{api.OutputFilename}"
+                yield! options.SourceFiles
+            |]
+        |> Async.RunSynchronously
+
+    Assert.True(File.Exists api.OutputFilename, $"%A{diagnostics} %A{error}")
+
+/// With the older `Api`, `Widget().ReadValue()` calls the extension method below; with the newer one the
+/// instance member wins and the extension is never called.
+let private extensionProject =
+    { SyntheticProject.Create(
+          "ReadValueConsumer",
+          { sourceFile "Use" [] with
+              ExtraSource =
+                  [
+                      "open Api"
+                      "open System.Runtime.CompilerServices"
+                      ""
+                      "[<Extension>]"
+                      "type WidgetExtensions ="
+                      "    [<Extension>]"
+                      "    static member ReadValue(_: Widget) = 42"
+                      ""
+                      "let output = Widget().ReadValue()"
+                  ]
+                  |> String.concat "\n"
+          }
+      ) with
+        OtherOptions = [ $"-r:{apiOld.OutputFilename}" ]
+    }
+
+let private extensionPath = extensionProject.GetFilePath "Use"
+
+let private extensionInstances =
+    lazy
+        (build apiOld
+         build apiNew
+
+         let struct (solution, instances) =
+             RoslynTestHelpers.CreateMultiTargetSolution(
+                 extensionProject,
+                 [
+                     { Defines = []; ExcludedFileIds = [] }
+                     { Defines = []; ExcludedFileIds = [] }
+                 ]
+             )
+
+         let olderId, newerId =
+             match instances with
+             | [ older; newer ] -> older, newer
+             | _ -> failwith "two instances expected"
+
+         // The options manager takes `-r:` from the Roslyn project, not from the command line.
+         let newerReferences: MetadataReference list =
+             [
+                 for reference in solution.GetProject(newerId).MetadataReferences do
+                     match reference with
+                     | :? PortableExecutableReference as portable when portable.FilePath = apiOld.OutputFilename ->
+                         MetadataReference.CreateFromFile apiNew.OutputFilename
+                     | _ -> reference
+             ]
+
+         // It also reads the workspace's current solution, so a forked one would not be seen.
+         Assert.True(solution.Workspace.TryApplyChanges(solution.WithProjectMetadataReferences(newerId, newerReferences)))
+
+         struct (solution.Workspace.CurrentSolution, olderId, newerId))
+
+let private extensionText =
+    lazy
+        (extensionInstances.Force() |> ignore
+         File.ReadAllText extensionPath)
+
+let private extensionDeclaration =
+    lazy (extensionText.Value.IndexOf("ReadValue(_", StringComparison.Ordinal))
+
+let private extensionDocument index =
+    let struct (solution, olderId, newerId) = extensionInstances.Value
+    documentOf solution (if index = 0 then olderId else newerId) extensionPath
+
+let private lineOf (text: string) (position: int) =
+    (text |> Seq.take position |> Seq.filter ((=) '\n') |> Seq.length) + 1
+
+[<Theory>]
+[<InlineData(0, Label = "from the instance that calls the extension")>]
+[<InlineData(1, Label = "from the instance that never does")>]
+let ``find all references on an extension method reports the call that only one instance binds to`` (startedIn: int) =
+    let context, foundDefinitions, foundReferences =
+        RoslynTestHelpers.CreateFindUsagesContext()
+
+    (FSharpFindUsagesService() :> IFSharpFindUsagesService)
+        .FindReferencesAsync(extensionDocument startedIn, extensionDeclaration.Value, context)
+        .Wait()
+
+    Assert.Equal(1, foundDefinitions.Count)
+    Assert.Equal(1, foundReferences.Count)
+
+[<Theory>]
+[<InlineData(0, Label = "from the instance that calls the extension")>]
+[<InlineData(1, Label = "from the instance that never does")>]
+let ``rename of an extension method reaches the call that only one instance binds to`` (startedIn: int) =
+    let text = extensionText.Value
+    let document = extensionDocument startedIn
+
+    let located =
+        [
+            for KeyValue(documentId, ranges) in usesByDocument extensionDeclaration.Value document do
+                let path = document.Project.Solution.GetDocument(documentId).FilePath
+
+                for range in ranges -> path, range.StartLine
+        ]
+
+    let expected =
+        [
+            extensionPath, lineOf text extensionDeclaration.Value
+            extensionPath, lineOf text (text.IndexOf("Widget().ReadValue()", StringComparison.Ordinal))
+        ]
+
+    Assert.Equal<(string * int) list>(expected, List.sort located)
