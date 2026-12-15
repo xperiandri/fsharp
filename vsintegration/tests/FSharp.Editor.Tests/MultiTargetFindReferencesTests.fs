@@ -156,7 +156,7 @@ let private inferredProject =
         "MultiTargetInferredType",
         { sourceFile "Chooser" [] with
             ExtraSource =
-                [
+                seq {
                     "module A ="
                     "    type Record = { value: int }"
                     "module B ="
@@ -166,7 +166,7 @@ let private inferredProject =
                     "#else"
                     "let input: B.Record = { value = 1 }"
                     "#endif"
-                ]
+                }
                 |> String.concat "\n"
         },
         { sourceFile "Consumer" [ "Chooser" ] with
@@ -250,7 +250,7 @@ let private extensionProject =
           "ReadValueConsumer",
           { sourceFile "Use" [] with
               ExtraSource =
-                  [
+                  seq {
                       "open Api"
                       "open System.Runtime.CompilerServices"
                       ""
@@ -260,7 +260,7 @@ let private extensionProject =
                       "    static member ReadValue(_: Widget) = 42"
                       ""
                       "let output = Widget().ReadValue()"
-                  ]
+                  }
                   |> String.concat "\n"
           }
       ) with
