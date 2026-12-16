@@ -1,6 +1,7 @@
 ﻿module FSharp.Editor.Tests.FindReferencesTests
 
 open System.IO
+open System.Threading.Tasks
 
 open Microsoft.CodeAnalysis.ExternalAccess.FSharp.Editor.FindUsages
 open Microsoft.VisualStudio.FSharp.Editor
@@ -222,32 +223,33 @@ module FindReferences =
             failwith $"Expected 1 reference but found {foundReferences.Count}"
 
     [<Fact>]
-    let ``Find references does not list the param tag of a parameter`` () =
+    let ``Find references does not list the param tag of a parameter`` () : Task =
+        task {
+            let project =
+                SyntheticProject.Create(
+                    { sourceFile "First" [] with
+                        SignatureFile = No
+                        ExtraSource =
+                            "/// <param name=\"funcParam\">The input.</param>\n"
+                            + "let documented funcParam = funcParam * 1\n"
+                    }
+                )
 
-        let project =
-            SyntheticProject.Create(
-                { sourceFile "First" [] with
-                    SignatureFile = No
-                    ExtraSource =
-                        "/// <param name=\"funcParam\">The input.</param>\n"
-                        + "let documented funcParam = funcParam * 1\n"
-                }
-            )
+            let solution, _ = RoslynTestHelpers.CreateSolution project
 
-        let solution, _ = RoslynTestHelpers.CreateSolution project
+            let context, foundDefinitions, foundReferences = getContext ()
 
-        let context, foundDefinitions, foundReferences = getContext ()
+            let documentPath = project.GetFilePath "First"
 
-        let documentPath = project.GetFilePath "First"
+            let document =
+                solution.TryGetDocumentFromPath documentPath
+                |> ValueOption.defaultWith (fun _ -> failwith "Document not found")
 
-        let document =
-            solution.TryGetDocumentFromPath documentPath
-            |> ValueOption.defaultWith (fun _ -> failwith "Document not found")
+            do! findUsagesService.FindReferencesAsync(document, getPositionOf "funcParam =" documentPath, context)
 
-        findUsagesService.FindReferencesAsync(document, getPositionOf "funcParam =" documentPath, context).Wait()
+            if foundDefinitions.Count <> 1 then
+                failwith $"Expected 1 definition but found {foundDefinitions.Count}"
 
-        if foundDefinitions.Count <> 1 then
-            failwith $"Expected 1 definition but found {foundDefinitions.Count}"
-
-        if foundReferences.Count <> 1 then
-            failwith $"Expected 1 reference but found {foundReferences.Count}"
+            if foundReferences.Count <> 1 then
+                failwith $"Expected 1 reference but found {foundReferences.Count}"
+        }
