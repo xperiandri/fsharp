@@ -317,9 +317,9 @@ module UnifiedSettingsTests =
         }
 
     [<Fact>]
-    let ``All 44 native settings roam individually and only Compiler is external`` () =
+    let ``All 45 native settings roam individually and only Compiler is external`` () =
         let settings = registrations ()
-        Assert.Equal(45, settings.Count)
+        Assert.Equal(46, settings.Count)
 
         let native =
             settings.Properties()
@@ -328,7 +328,7 @@ module UnifiedSettingsTests =
                 setting["type"].Value<string>() <> "external")
             |> Seq.toArray
 
-        Assert.Equal(44, native.Length)
+        Assert.Equal(45, native.Length)
 
         for property in native do
             let setting = property.Value
