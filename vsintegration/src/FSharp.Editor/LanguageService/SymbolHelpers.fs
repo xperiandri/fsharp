@@ -224,6 +224,9 @@ module internal SymbolHelpers =
                     | referencingProjects -> referencingProjects
 
                 do! getSymbolUsesInProjects (symbolUse.Symbol, projectsToCheck, onFound)
+
+                if relatedSymbolKinds.HasFlag RelatedSymbolUseKind.XmlDocParameter then
+                    do! findXmlDocUsesInDeclaringFiles symbolUse.Symbol currentDocument onFound
         }
 
     let getSymbolUses
