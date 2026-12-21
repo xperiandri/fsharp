@@ -488,6 +488,14 @@ type private FSharpProjectOptionsReactor(checker: FSharpChecker, fileChangeWatch
                                     (debouncer :> IDisposable).Dispose()
                             }
 
+                    let subscription =
+                        ValueSome
+                            { new IDisposable with
+                                member _.Dispose() =
+                                    textViewSubscription |> ValueOption.iter _.Dispose()
+                                    (debouncer :> IDisposable).Dispose()
+                            }
+
                     { entry with
                         Subscription = subscription
                     }
