@@ -5,7 +5,7 @@ namespace FSharp.Compiler.DependencyManager
 
 open System
 open System.Runtime.InteropServices
-open Internal.Utilities.Library
+open FSharp.Compiler.Text
 
 /// The results of ResolveDependencies
 type IResolveDependenciesResult =
@@ -104,6 +104,9 @@ type DependencyProvider =
         useResultsCache: bool ->
             DependencyProvider
 
+    /// Construct a new DependencyProvider with no dynamic load handlers and an override of the directory of the dependency managers
+    internal new: fsharpBinariesDirOverride: string option -> DependencyProvider
+
     /// Returns a formatted help messages for registered dependencymanagers for the host to present
     member GetRegisteredDependencyManagerHelpText:
         string seq * (string | null) * sdkDirOverride: string option * ResolvingErrorReport -> string[]
@@ -114,7 +117,7 @@ type DependencyProvider =
 
     /// Returns a formatted error message for the host to present
     member CreatePackageManagerUnknownError:
-        string seq * string * sdkDirOverride: string option * string * ResolvingErrorReport -> int * string
+        string seq * string * sdkDirOverride: string option * string * ResolvingErrorReport -> int * RichText
 
     /// Resolve reference for a list of package manager lines
     member Resolve:

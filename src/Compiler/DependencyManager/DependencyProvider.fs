@@ -481,8 +481,13 @@ type ReflectionDependencyManagerProvider
 /// Provides DependencyManagement functions.
 /// Class is IDisposable
 type DependencyProvider
-    internal (assemblyProbingPaths: AssemblyResolutionProbe option, nativeProbingRoots: NativeResolutionProbe option, useResultsCache: bool)
-    =
+    internal
+    (
+        assemblyProbingPaths: AssemblyResolutionProbe option,
+        nativeProbingRoots: NativeResolutionProbe option,
+        useResultsCache: bool,
+        fsharpBinariesDirOverride: string option
+    ) =
 
     // Note: creating a NativeDllResolveHandler currently installs process-wide handlers
     let dllResolveHandler = new NativeDllResolveHandler(nativeProbingRoots)
@@ -491,16 +496,18 @@ type DependencyProvider
     let assemblyResolveHandler =
         new AssemblyResolveHandler(assemblyProbingPaths) :> IDisposable
 
-    // Resolution Path = Location of FSharp.Compiler.Service.dll
     let assemblySearchPaths =
         lazy
-            [
-                let assemblyLocation =
-                    typeof<IDependencyManagerProvider>.GetTypeInfo().Assembly.Location
+            match fsharpBinariesDirOverride with
+            | Some dir -> [ dir ]
+            | None ->
+                [
+                    let assemblyLocation =
+                        typeof<IDependencyManagerProvider>.GetTypeInfo().Assembly.Location
 
-                yield !!(Path.GetDirectoryName assemblyLocation)
-                yield AppDomain.CurrentDomain.BaseDirectory
-            ]
+                    yield !!(Path.GetDirectoryName assemblyLocation)
+                    yield AppDomain.CurrentDomain.BaseDirectory
+                ]
 
     let enumerateDependencyManagerAssemblies compilerTools (reportError: ResolvingErrorReport) =
         getCompilerToolsDesignTimeAssemblyPaths compilerTools
@@ -519,7 +526,7 @@ type DependencyProvider
             with e ->
                 let e = stripTieWrapper e
                 let n, m = FSComp.SR.couldNotLoadDependencyManagerExtension (path, e.Message)
-                reportError.Invoke(ErrorReportType.Warning, n, m)
+                reportError.Invoke(ErrorReportType.Warning, n, m.Text)
                 None)
         |> Seq.filter (fun a -> assemblyHasAttribute a dependencyManagerAttributeName)
 
@@ -557,16 +564,19 @@ type DependencyProvider
         ConcurrentDictionary<_, Result<IResolveDependenciesResult, _>>(HashIdentity.Structural)
 
     new(assemblyProbingPaths: AssemblyResolutionProbe, nativeProbingRoots: NativeResolutionProbe) =
-        new DependencyProvider(Some assemblyProbingPaths, Some nativeProbingRoots, true)
+        new DependencyProvider(Some assemblyProbingPaths, Some nativeProbingRoots, true, None)
 
     new(assemblyProbingPaths: AssemblyResolutionProbe, nativeProbingRoots: NativeResolutionProbe, useResultsCache) =
-        new DependencyProvider(Some assemblyProbingPaths, Some nativeProbingRoots, useResultsCache)
+        new DependencyProvider(Some assemblyProbingPaths, Some nativeProbingRoots, useResultsCache, None)
 
-    new(nativeProbingRoots: NativeResolutionProbe, useResultsCache) = new DependencyProvider(None, Some nativeProbingRoots, useResultsCache)
+    new(nativeProbingRoots: NativeResolutionProbe, useResultsCache) =
+        new DependencyProvider(None, Some nativeProbingRoots, useResultsCache, None)
 
-    new(nativeProbingRoots: NativeResolutionProbe) = new DependencyProvider(None, Some nativeProbingRoots, true)
+    new(nativeProbingRoots: NativeResolutionProbe) = new DependencyProvider(None, Some nativeProbingRoots, true, None)
 
-    new() = new DependencyProvider(None, None, true)
+    new() = new DependencyProvider(None, None, true, None)
+
+    internal new(fsharpBinariesDirOverride: string option) = new DependencyProvider(None, None, true, fsharpBinariesDirOverride)
 
     /// Returns a formatted help messages for registered dependencymanagers for the host to present
     member _.GetRegisteredDependencyManagerHelpText(compilerTools, outputDir: string | null, sdkDirOverride: string option, errorReport) =
@@ -620,7 +630,7 @@ type DependencyProvider
                     let err, msg =
                         this.CreatePackageManagerUnknownError(compilerTools, outputDir, sdkDirOverride, path.Split(':').[0], reportError)
 
-                    reportError.Invoke(ErrorReportType.Error, err, msg)
+                    reportError.Invoke(ErrorReportType.Error, err, msg.Text)
                     null, null
 
                 | Some kv -> path, kv.Value
@@ -629,7 +639,7 @@ type DependencyProvider
         with e ->
             let e = stripTieWrapper e
             let err, msg = FSComp.SR.packageManagerError e.Message
-            reportError.Invoke(ErrorReportType.Error, err, msg)
+            reportError.Invoke(ErrorReportType.Error, err, msg.Text)
             null, null
 
     /// Fetch a dependencymanager that supports a specific key
@@ -644,7 +654,7 @@ type DependencyProvider
         with e ->
             let e = stripTieWrapper e
             let err, msg = FSComp.SR.packageManagerError e.Message
-            reportError.Invoke(ErrorReportType.Error, err, msg)
+            reportError.Invoke(ErrorReportType.Error, err, msg.Text)
             null
 
     /// Resolve reference for a list of package manager lines
@@ -705,7 +715,7 @@ type DependencyProvider
             dllResolveHandler.RefreshPathsInEnvironment(res.Roots)
             res
         | Error(errorNumber, errorData) ->
-            reportError.Invoke(ErrorReportType.Error, errorNumber, errorData)
+            reportError.Invoke(ErrorReportType.Error, errorNumber, errorData.Text)
             ReflectionDependencyManagerProvider.MakeResultFromFields(false, arrEmpty, arrEmpty, seqEmpty, seqEmpty, seqEmpty)
 
     interface IDisposable with

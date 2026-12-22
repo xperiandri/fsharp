@@ -793,329 +793,57 @@ type internal FSharpNavigation(metadataAsSource: FSharpMetadataAsSourceService, 
             | _ -> return ImmutableArray.empty
         }
 
+    /// The same search, minus the definitions that only exist once a metadata document has been generated:
+    /// generating one takes the main thread, and Peek's broker holds it in `JoinableTaskFactory.Run` without
+    /// pumping messages until this returns, so asking for it there deadlocks Visual Studio.
+    member _.FindDefinitionsWithoutMetadataAsync(position) =
+        cancellableTask {
+            let gtd = GoToDefinition(metadataAsSource)
+            let! result = gtd.FindDefinitionAtPosition(initialDoc, position)
+
+            match result with
+            | ValueSome(FSharpGoToDefinitionResult.NavigableItem(navItem), _) -> return ImmutableArray.create navItem
+            | _ -> return ImmutableArray.empty
+        }
+
     member _.TryGoToDefinition(position, cancellationToken) =
-        // Once we migrate to Roslyn-exposed MAAS and sourcelink (https://github.com/dotnet/fsharp/issues/13951), this can be a "normal" task
-        // Wrap this in a try/with as if the user clicks "Cancel" on the thread dialog, we'll be cancelled.
-        // Task.Wait throws an exception if the task is cancelled, so be sure to catch it.
+        // Once we migrate to Roslyn-exposed MAAS and sourcelink (https://github.com/dotnet/fsharp/issues/13951), this can be a "normal" task.
+        // The IFSharpGoToDefinitionService contract is synchronous, so the main thread has to wait here: the threaded-wait dialog
+        // keeps it pumping and cancellable, where a bare Task.Wait froze it until the VS watchdog auto-cancelled.
         try
             use _ =
                 TelemetryReporter.ReportSingleEventWithDuration(TelemetryEvents.GoToDefinition, [||])
 
             let gtd = GoToDefinition(metadataAsSource)
-            let gtdTask = gtd.FindDefinitionAsync (initialDoc, position) cancellationToken
+            let navigated = ref false
 
-            gtdTask.Wait()
+            ThreadHelper.JoinableTaskFactory.Run(
+                SR.NavigatingTo(),
+                (fun _progress dialogCancellationToken ->
+                    let linked =
+                        CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, dialogCancellationToken)
 
-            if gtdTask.Status = TaskStatus.RanToCompletion && gtdTask.Result.IsSome then
-                match gtdTask.Result with
-                | ValueSome(FSharpGoToDefinitionResult.NavigableItem(navItem), _) ->
-                    gtd.NavigateToItem(navItem, cancellationToken) |> ignore
-                    true
-                | ValueSome(FSharpGoToDefinitionResult.ExternalAssembly(targetSymbolUse, metadataReferences), _) ->
-                    gtd.NavigateToExternalDeclaration(targetSymbolUse, metadataReferences, cancellationToken)
-                    |> ignore
+                    cancellableTask {
+                        use _ = linked
 
-                    true
-                | _ -> false
-            else
-                false
-        with exc ->
+                        match! gtd.FindDefinitionAsync(initialDoc, position) with
+                        | ValueSome(FSharpGoToDefinitionResult.NavigableItem(navItem), _) ->
+                            gtd.NavigateToItem(navItem, linked.Token) |> ignore
+                            navigated.Value <- true
+                        | ValueSome(FSharpGoToDefinitionResult.ExternalAssembly(targetSymbolUse, metadataReferences), _) ->
+                            gtd.NavigateToExternalDeclaration(targetSymbolUse, metadataReferences, linked.Token)
+                            |> ignore
+
+                            navigated.Value <- true
+                        | _ -> ()
+                    }
+                    |> CancellableTask.start linked.Token),
+                TimeSpan.FromSeconds 1
+            )
+
+            navigated.Value
+        with
+        | :? OperationCanceledException -> false
+        | exc ->
             TelemetryReporter.ReportFault(TelemetryEvents.GoToDefinition, FaultSeverity.General, exc)
             false
-
-[<RequireQualifiedAccess>]
-type internal SymbolMemberType =
-    | Event
-    | Property
-    | Method
-    | Constructor
-    | Other
-
-    static member FromString(s: string) =
-        match s with
-        | "E" -> Event
-        | "P" -> Property
-        | "CTOR" -> Constructor // That one is "artificial one", so we distinguish constructors.
-        | "M" -> Method
-        | _ -> Other
-
-type internal SymbolPath =
-    {
-        EntityPath: string list
-        MemberOrValName: string
-        GenericParameters: int
-    }
-
-[<RequireQualifiedAccess>]
-type internal DocCommentId =
-    | Member of SymbolPath * SymbolMemberType: SymbolMemberType
-    | Field of SymbolPath
-    | Type of EntityPath: string list
-    | None
-
-type FSharpNavigableLocation(metadataAsSource: FSharpMetadataAsSourceService, symbolRange: range, project: Project) =
-    interface IFSharpNavigableLocation with
-        member _.NavigateToAsync(_options: FSharpNavigationOptions2, cancellationToken: CancellationToken) : Task<bool> =
-            cancellableTask {
-                let targetPath = symbolRange.FileName
-
-                let! cancellationToken = CancellableTask.getCancellationToken ()
-
-                let targetDoc =
-                    project.Solution.TryGetDocumentFromFSharpRange(symbolRange, project.Id)
-
-                match targetDoc with
-                | None -> return false
-                | Some targetDoc ->
-                    let! targetSource = targetDoc.GetTextAsync(cancellationToken)
-                    let gtd = GoToDefinition(metadataAsSource)
-
-                    let (|Signature|Implementation|) filepath =
-                        if isSignatureFile filepath then
-                            Signature
-                        else
-                            Implementation
-
-                    match targetPath with
-                    | Signature -> return! gtd.NavigateToSymbolDefinitionAsync(targetDoc, targetSource, symbolRange)
-                    | Implementation -> return! gtd.NavigateToSymbolDeclarationAsync(targetDoc, targetSource, symbolRange)
-            }
-            |> CancellableTask.start cancellationToken
-
-[<Export(typeof<IFSharpCrossLanguageSymbolNavigationService>)>]
-[<Export(typeof<FSharpCrossLanguageSymbolNavigationService>)>]
-type FSharpCrossLanguageSymbolNavigationService() =
-    let componentModel =
-        Package.GetGlobalService(typeof<ComponentModelHost.SComponentModel>) :?> ComponentModelHost.IComponentModel
-
-    let workspace = componentModel.GetService<VisualStudioWorkspace>()
-
-    let metadataAsSource =
-        componentModel.DefaultExportProvider.GetExport<FSharpMetadataAsSourceService>().Value
-
-    let tryFindFieldByName (name: string) (e: FSharpEntity) =
-        let fields =
-            e.FSharpFields
-            |> Seq.filter (fun x -> x.DisplayName = name && not x.IsCompilerGenerated)
-            |> Seq.map (fun e -> e.DeclarationLocation)
-
-        if fields.Count() <= 0 && (e.IsFSharpUnion || e.IsFSharpRecord) then
-            Seq.singleton e.DeclarationLocation
-        else
-            fields
-
-    let tryFindValByNameAndType
-        (name: string)
-        (symbolMemberType: SymbolMemberType)
-        (genericParametersCount: int)
-        (e: FSharpEntity)
-        (entities: FSharpMemberOrFunctionOrValue seq)
-        =
-
-        let defaultFilter (e: FSharpMemberOrFunctionOrValue) =
-            (e.DisplayName = name || e.CompiledName = name)
-            && e.GenericParameters.Count = genericParametersCount
-
-        let isProperty (e: FSharpMemberOrFunctionOrValue) = defaultFilter e && e.IsProperty
-        let isConstructor (e: FSharpMemberOrFunctionOrValue) = defaultFilter e && e.IsConstructor
-
-        let getLocation (e: FSharpMemberOrFunctionOrValue) = e.DeclarationLocation
-
-        let filteredEntities: range seq =
-            match symbolMemberType with
-            | SymbolMemberType.Other
-            | SymbolMemberType.Method -> entities |> Seq.filter defaultFilter |> Seq.map getLocation
-            // F# record-specific logic, if navigating to the record's ctor, then navigate to record declaration.
-            // If we navigating to F# record property, we first check if it's "custom" property, if it's one of the record fields, we search for it in the fields.
-            | SymbolMemberType.Constructor when e.IsFSharpRecord -> Seq.singleton e.DeclarationLocation
-            | SymbolMemberType.Property when e.IsFSharpRecord ->
-                let properties = entities |> Seq.filter isProperty |> Seq.map getLocation
-                let fields = tryFindFieldByName name e
-                Seq.append properties fields
-            | SymbolMemberType.Constructor -> entities |> Seq.filter isConstructor |> Seq.map getLocation
-            // When navigating to property for the record, it will be in members bag for custom ones, but will be in the fields in fields.
-            | SymbolMemberType.Event // Events are just properties`
-            | SymbolMemberType.Property -> entities |> Seq.filter isProperty |> Seq.map getLocation
-
-        filteredEntities
-
-    let tryFindVal
-        (name: string)
-        (documentCommentId: string)
-        (symbolMemberType: SymbolMemberType)
-        (genericParametersCount: int)
-        (e: FSharpEntity)
-        =
-        let entities = e.TryGetMembersFunctionsAndValues()
-
-        // First, try and find entity by exact xml signature, return if found,
-        // otherwise, just try and match by parsed name and number of arguments.
-
-        let entitiesByXmlSig =
-            entities
-            |> Seq.filter (fun e -> e.XmlDocSig = documentCommentId)
-            |> Seq.map (fun e -> e.DeclarationLocation)
-
-        if Seq.isEmpty entitiesByXmlSig then
-            tryFindValByNameAndType name symbolMemberType genericParametersCount e entities
-        else
-            entitiesByXmlSig
-
-    static member internal DocCommentIdToPath(docId: string) =
-        // The groups are following:
-        //   1 - type (see below).
-        //   2 - Path - a dotted path to a symbol.
-        //   3 - parameters, optional, only for methods and properties.
-        //   4 - return type, optional, only for methods.
-        let docCommentIdRx =
-            Regex(@"^(?<kind>\w):(?<entity>[\w\d#`.]+)(?<args>\(.+\))?(?:~([\w\d.]+))?$", RegexOptions.Compiled)
-
-        // Parse generic args out of the function name
-        let fnGenericArgsRx =
-            Regex(@"^(?<entity>.+)``(?<typars>\d+)$", RegexOptions.Compiled)
-        // docCommentId is in the following format:
-        //
-        // "T:" prefix for types
-        // "T:N.X.Nested" - type
-        // "T:N.X.D" - delegate
-        //
-        // "M:" prefix is for methods
-        // "M:N.X.#ctor" - constructor
-        // "M:N.X.#ctor(System.Int32)" - constructor with one parameter
-        // "M:N.X.f" - method with unit parameter
-        // "M:N.X.bb(System.String,System.Int32@)" - method with two parameters
-        // "M:N.X.gg(System.Int16[],System.Int32[0:,0:])" - method with two parameters, 1d and 2d array
-        // "M:N.X.op_Addition(N.X,N.X)" - operator
-        // "M:N.X.op_Explicit(N.X)~System.Int32" - operator with return type
-        // "M:N.GenericMethod.WithNestedType``1(N.GenericType{``0}.NestedType)" - generic type with one parameter
-        // "M:N.GenericMethod.WithIntOfNestedType``1(N.GenericType{System.Int32}.NestedType)" - generic type with one parameter
-        // "M:N.X.N#IX{N#KVP{System#String,System#Int32}}#IXA(N.KVP{System.String,System.Int32})" - explicit interface implementation
-        //
-        // "E:" prefix for events
-        //
-        // "E:N.X.d".
-        //
-        // "F:" prefix for fields
-        // "F:N.X.q" - field
-        //
-        // "P:" prefix for properties
-        // "P:N.X.prop" - property with getter and setter
-
-        let m = docCommentIdRx.Match(docId)
-        let t = m.Groups["kind"].Value
-
-        match m.Success, t with
-        | true, ("M" | "P" | "E") ->
-            // TODO: Probably, there's less janky way of dealing with those.
-            let parts = m.Groups["entity"].Value.Split('.')
-            let entityPath = parts[.. (parts.Length - 2)] |> List.ofArray
-            let memberOrVal = parts[parts.Length - 1]
-
-            // Try and parse generic params count from the name (e.g. NameOfTheFunction``1, where ``1 is amount of type parameters)
-            let genericM = fnGenericArgsRx.Match(memberOrVal)
-
-            let (memberOrVal, genericParametersCount) =
-                if genericM.Success then
-                    (genericM.Groups["entity"].Value, int genericM.Groups["typars"].Value)
-                else
-                    memberOrVal, 0
-
-            // A hack/fixup for the constructor name (#ctor in doccommentid and ``.ctor`` in F#)
-            if memberOrVal = "#ctor" then
-                DocCommentId.Member(
-                    {
-                        EntityPath = entityPath
-                        MemberOrValName = "``.ctor``"
-                        GenericParameters = 0
-                    },
-                    SymbolMemberType.Constructor
-                )
-            else
-                DocCommentId.Member(
-                    {
-                        EntityPath = entityPath
-                        MemberOrValName = memberOrVal
-                        GenericParameters = genericParametersCount
-                    },
-                    (SymbolMemberType.FromString t)
-                )
-        | true, "T" ->
-            let entityPath = m.Groups["entity"].Value.Split('.') |> List.ofArray
-            DocCommentId.Type entityPath
-        | true, "F" ->
-            let parts = m.Groups["entity"].Value.Split('.')
-            let entityPath = parts[.. (parts.Length - 2)] |> List.ofArray
-            let memberOrVal = parts[parts.Length - 1]
-
-            DocCommentId.Field
-                {
-                    EntityPath = entityPath
-                    MemberOrValName = memberOrVal
-                    GenericParameters = 0
-                }
-        | _ -> DocCommentId.None
-
-    interface IFSharpCrossLanguageSymbolNavigationService with
-        member _.TryGetNavigableLocationAsync
-            (assemblyName: string, documentationCommentId: string, cancellationToken: CancellationToken)
-            : Task<IFSharpNavigableLocation> =
-            let path =
-                FSharpCrossLanguageSymbolNavigationService.DocCommentIdToPath documentationCommentId
-
-            cancellableTask {
-                let projects =
-                    workspace.CurrentSolution.Projects
-                    |> Seq.filter (fun p -> p.IsFSharp && p.AssemblyName = assemblyName)
-
-                let mutable locations = Seq.empty
-
-                for project in projects do
-                    let! checker, _, _, options = project.GetFSharpCompilationOptionsAsync()
-                    let! result = checker.ParseAndCheckProject(options)
-
-                    match path with
-                    | DocCommentId.Member({
-                                              EntityPath = entityPath
-                                              MemberOrValName = memberOrVal
-                                              GenericParameters = genericParametersCount
-                                          },
-                                          memberType) ->
-                        let entity = result.AssemblySignature.FindEntityByPath(entityPath)
-
-                        entity
-                        |> Option.iter (fun e ->
-                            locations <-
-                                e
-                                |> tryFindVal memberOrVal documentationCommentId memberType genericParametersCount
-                                |> Seq.map (fun m -> (m, project))
-                                |> Seq.append locations)
-                    | DocCommentId.Field {
-                                             EntityPath = entityPath
-                                             MemberOrValName = memberOrVal
-                                         } ->
-                        let entity = result.AssemblySignature.FindEntityByPath(entityPath)
-
-                        entity
-                        |> Option.iter (fun e ->
-                            locations <-
-                                e
-                                |> tryFindFieldByName memberOrVal
-                                |> Seq.map (fun m -> (m, project))
-                                |> Seq.append locations)
-                    | DocCommentId.Type entityPath ->
-                        let entity = result.AssemblySignature.FindEntityByPath(entityPath)
-
-                        entity
-                        |> Option.iter (fun e -> locations <- Seq.append locations [ e.DeclarationLocation, project ])
-                    | DocCommentId.None -> ()
-
-                // TODO: Figure out the way of giving the user choice where to navigate, if there are more than one result
-                // For now, we only take 1st one, since it's usually going to be only one result (given we process names correctly).
-                // More results can theoretically be returned in case of method overloads, or when we have both signature and implementation files.
-                if locations.Count() >= 1 then
-                    let (location, project) = locations.First()
-                    return FSharpNavigableLocation(metadataAsSource, location, project) :> IFSharpNavigableLocation
-                else
-                    return Unchecked.defaultof<_> // returning null here, so Roslyn can fallback to default source-as-metadata implementation.
-            }
-            |> CancellableTask.start cancellationToken

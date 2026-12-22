@@ -2,6 +2,7 @@
 
 namespace rec FSharp.Compiler.Symbols
 
+open System.Collections.Concurrent
 open System.Collections.Generic
 
 open FSharp.Compiler
@@ -36,6 +37,14 @@ type internal SymbolEnv =
 
     member tcValF: ConstraintSolver.TcValF
 
+    member infoReader: InfoReader
+
+    /// Symbols for values and members, shared by stamp
+    member MemberSymbolCache: ConcurrentDictionary<Stamp, obj>
+
+    /// Symbols for non-generic entities, shared by stamp
+    member EntitySymbolCache: ConcurrentDictionary<Stamp, obj>
+
 /// Indicates the accessibility of a symbol, as seen by the F# language
 type FSharpAccessibility =
     internal new: Accessibility * ?isProtected: bool -> FSharpAccessibility
@@ -65,6 +74,8 @@ type FSharpDisplayContext =
     static member Empty: FSharpDisplayContext
 
     member WithShortTypeNames: bool -> FSharpDisplayContext
+
+    member WithNullnessAnnotations: bool -> FSharpDisplayContext
 
     /// Causes type signatures to be formatted with prefix-style generic parameters,
     /// for example `list<int>`.
@@ -211,6 +222,9 @@ type FSharpEntity =
     inherit FSharpSymbol
 
     internal new: SymbolEnv * EntityRef -> FSharpEntity
+
+    /// The symbol for a non-generic entity, shared through the SymbolEnv
+    static member internal Shared: SymbolEnv * EntityRef -> FSharpEntity
 
     /// Get the enclosing entity for the definition
     member DeclaringEntity: FSharpEntity option
@@ -796,6 +810,9 @@ type FSharpMemberOrFunctionOrValue =
     internal new: SymbolEnv * ValRef -> FSharpMemberOrFunctionOrValue
     internal new: SymbolEnv * Infos.MethInfo -> FSharpMemberOrFunctionOrValue
 
+    /// The symbol for a value or member, shared through the SymbolEnv
+    static member internal Shared: SymbolEnv * ValRef -> FSharpMemberOrFunctionOrValue
+
     /// Indicates if the member, function or value is in an unresolved assembly
     member IsUnresolved: bool
 
@@ -998,10 +1015,10 @@ type FSharpMemberOrFunctionOrValue =
     member IsConstructor: bool
 
     /// Format the type using the rules of the given display context
-    member FormatLayout: displayContext: FSharpDisplayContext -> TaggedText[]
+    member FormatRichText: displayContext: FSharpDisplayContext -> RichText
 
     /// Format the type using the rules of the given display context
-    member GetReturnTypeLayout: displayContext: FSharpDisplayContext -> TaggedText[] option
+    member GetReturnTypeRichText: displayContext: FSharpDisplayContext -> RichText option
 
     /// Get the signature text to include this Symbol into an existing signature file.
     member GetValSignatureText: displayContext: FSharpDisplayContext * m: range -> string option
@@ -1171,10 +1188,10 @@ type FSharpType =
     member FormatWithConstraints: context: FSharpDisplayContext -> string
 
     /// Format the type using the rules of the given display context
-    member FormatLayout: context: FSharpDisplayContext -> TaggedText[]
+    member FormatRichText: context: FSharpDisplayContext -> RichText
 
     /// Format the type - with constraints - using the rules of the given display context
-    member FormatLayoutWithConstraints: context: FSharpDisplayContext -> TaggedText[]
+    member FormatRichTextWithConstraints: context: FSharpDisplayContext -> RichText
 
     /// Instantiate generic type parameters in a type
     member Instantiate: (FSharpGenericParameter * FSharpType) list -> FSharpType
