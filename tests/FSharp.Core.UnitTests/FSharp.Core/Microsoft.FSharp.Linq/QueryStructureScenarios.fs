@@ -168,6 +168,43 @@ let private loops () =
       |> Scenario.violating (nested [| "Join" |])
 
       Scenario.rows
+          "group read again by another name after a for over it and a join"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupJoin o in db.Orders on (c.Id = o.CustomerId) into orders
+                  let sameOrders = orders
+                  for o in sameOrders do
+                  join l in db.Lines on (o.Id = l.OrderId)
+                  select (c.Name, sameOrders.Count(), l.Id)
+              })
+          (fun data ->
+              seq {
+                  for c in data.Customers do
+                      for o in c.Orders do
+                          for l in o.Lines -> c.Name, c.Orders.Count, l.Id
+              })
+      |> Scenario.violating (nested [| "Join" |])
+
+      Scenario.rows
+          "group named again in the select after a for over it and a join"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupJoin o in db.Orders on (c.Id = o.CustomerId) into orders
+                  for o in orders do
+                  join l in db.Lines on (o.Id = l.OrderId)
+                  select (let sameOrders = orders in (c.Name, sameOrders.Count(), l.Id))
+              })
+          (fun data ->
+              seq {
+                  for c in data.Customers do
+                      for o in c.Orders do
+                          for l in o.Lines -> c.Name, c.Orders.Count, l.Id
+              })
+      |> Scenario.violating (nested [| "Join" |])
+
+      Scenario.rows
           "for over a group and a join, the group not read again"
           (fun db ->
               query {

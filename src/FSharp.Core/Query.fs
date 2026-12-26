@@ -1473,6 +1473,23 @@ module Query =
 
         count true e
 
+    /// The names, and the ones a 'let' anywhere in the query gives to the same groups, as in 'let os2 = os'
+    let rec WithAliases (query: Expr) (names: string list) =
+        let rec aliases (e: Expr) =
+            match e with
+            | Let (alias, Var group, body) when
+                IsGroupTy group.Type
+                && List.contains group.Name names
+                && not (List.contains alias.Name names)
+                -> alias.Name :: aliases body
+            | ExprShape.ShapeVar _ -> []
+            | ExprShape.ShapeLambda (_, body) -> aliases body
+            | ExprShape.ShapeCombination (_, args) -> List.collect aliases args
+
+        match aliases query with
+        | [] -> names
+        | found -> WithAliases query (List.distinct found @ names)
+
     /// Marks each 'for' whose elements hold a group that the query reads somewhere else than in the source of the 'for'
     /// or the 'join' that comes right after it. EF Core cannot read a group of the main chain once the chain has gone on
     /// from its elements; where the rest is nested, it reads the group it started from.
@@ -1511,10 +1528,11 @@ module Query =
             | CallQueryBuilderFor (_, _, [ source; Lambda (v, body) ]) ->
                 match groupNames v body |> List.filter (gives source) with
                 | [] -> None
-                | names when CountGroupReads names query <= readsInNextSource names body -> None
-                | _ ->
+                | names ->
+                    let names = WithAliases query names
+
                     match e with
-                    | Call (Some builder, forMeth, _) ->
+                    | Call (Some builder, forMeth, _) when CountGroupReads names query > readsInNextSource names body ->
                         let source = Expr.Call (ReadsGroupLaterMeth.MakeGenericMethod [| source.Type |], [ walk source ])
                         Some (Expr.Call (builder, forMeth, [ source; Expr.Lambda (v, walk body) ]))
                     | _ -> None
