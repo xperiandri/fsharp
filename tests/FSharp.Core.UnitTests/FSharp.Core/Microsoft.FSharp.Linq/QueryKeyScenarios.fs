@@ -49,6 +49,9 @@ type StructPair = { SPair: int * int }
 /// A record with a struct in it
 type StructHolder = { Wrapped: StructPair }
 
+/// A record with a group in it
+type GroupHolder = { Group: IGrouping<string, string * int> }
+
 let private pairOf (x: StructPair) = x.SPair
 
 /// Whether two sequences are one object. It takes sequences, and still tells one group from another.
@@ -368,6 +371,164 @@ let private groupings () =
               })
           (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
       |> Scenario.violating [| Violation.RuntimeHelperCall "Operators.CreateSequence"; yield! newGroup |]
+
+      Scenario.rows
+          "groupValBy a tuple of values, the group compared with itself inside a list"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  where ([ g ] = [ g ])
+                  select (g.Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating [| Violation.RuntimeHelperCall "FSharpList`1.Cons"; Violation.RuntimeHelperCall "FSharpList`1.Cons"; yield! newGroup |]
+
+      Scenario.rows
+          "groupValBy a tuple of values, the group compared with itself inside a tuple"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  where ((g, 1) = (g, 1))
+                  select (g.Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating newGroup
+
+      Scenario.rows
+          "groupValBy a tuple of values, the group compared with itself inside a struct tuple"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  where (struct (g, 1) = struct (g, 1))
+                  select (g.Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating newGroup
+
+      Scenario.rows
+          "groupValBy a tuple of values, the group compared with itself inside an option"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  where (Some g = Some g)
+                  select (g.Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating [| Violation.RuntimeHelperCall "FSharpOption`1.Some"; Violation.RuntimeHelperCall "FSharpOption`1.Some"; yield! newGroup |]
+
+      Scenario.rows
+          "groupValBy a tuple of values, the group compared with itself inside a record"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  where ({ Group = g } = { Group = g })
+                  select (g.Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating newGroup
+
+      Scenario.rows
+          "groupValBy a tuple of values, the group compared with itself inside an anonymous record"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  where ({| Group = g |} = {| Group = g |})
+                  select (g.Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating newGroup
+
+      Scenario.rows
+          "groupValBy a tuple of values, lists of the group compared by a function of LINQ"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  where (Enumerable.SequenceEqual([ g ], [ g ]))
+                  select (g.Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating [| Violation.RuntimeHelperCall "FSharpList`1.Cons"; Violation.RuntimeHelperCall "FSharpList`1.Cons"; yield! newGroup |]
+
+      Scenario.rows
+          "groupValBy a tuple of values, a tuple of the group compared by its method"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  where ((g, 1).Equals((g, 1)))
+                  select (g.Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating newGroup
+
+      Scenario.rows
+          "groupValBy a tuple of values, a tuple of the group bound and compared with itself"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  let pair = (g, 1)
+                  where (pair = pair)
+                  select (g.Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating newGroup
+
+      Scenario.rows
+          "groupValBy a tuple of values, a tuple of the group from the select before, compared with itself"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  select (g, 1) into pair
+                  where (pair = pair)
+                  select ((fst pair).Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating [| Violation.RuntimeHelperCall "Operators.Fst"; yield! newGroup |]
+
+      Scenario.rows
+          "groupValBy a tuple of values, a record of the group from the select before, compared with itself"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  select { Group = g } into holder
+                  where (holder = holder)
+                  select (holder.Group.Key, true)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating newGroup
+
+      Scenario.rows
+          "groups of groups, compared with themselves by a function of LINQ"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  groupBy g.Key.Length into byLength
+                  select (byLength.Key, Enumerable.SequenceEqual(byLength, byLength))
+              })
+          (customers >> Seq.map _.City.Length >> Seq.distinct >> Seq.map (fun length -> length, true))
+      |> Scenario.violating newGroup
+
+      Scenario.rows
+          "groupValBy a tuple of values, the group given by a function more than once"
+          (fun db ->
+              query {
+                  for c in db.Customers do
+                  groupValBy (c.Name, c.Age) c.City into g
+                  select (g.Key, [ 1; 2 ].Select(fun _ -> g).Distinct().Count() = 1)
+              })
+          (customers >> Seq.map _.City >> Seq.distinct >> Seq.map (fun city -> city, true))
+      |> Scenario.violating [| Violation.RuntimeHelperCall "FSharpList`1.Cons"; Violation.RuntimeHelperCall "FSharpList`1.Cons"; yield! newGroup |]
 
       // A function of FSharp.Core that takes a sequence only reads the group, so no 'Select' builds the groups before
       Scenario.rows

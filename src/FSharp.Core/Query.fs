@@ -1116,6 +1116,52 @@ module Query =
     let isGroupExpr (expr: Expr) =
         isGroupingTy (behindCasts expr).Type
 
+    /// The types of the groups that a value of the type holds: itself, or in a tuple, a record, a union or an array
+    let groupTysIn (ty: Type) =
+        let showAll = BindingFlags.Public ||| BindingFlags.NonPublic
+
+        let rec find (around: Type list) (ty: Type) =
+            let findInside (tys: seq<Type>) =
+                tys |> Seq.collect (find (ty :: around)) |> Seq.toList
+
+            if isGroupingTy ty then
+                [ ty ]
+            elif List.contains ty around then
+                []
+            elif ty.IsArray then
+                findInside [ ty.GetElementType() ]
+            elif FSharpType.IsTuple ty then
+                FSharpType.GetTupleElements ty |> findInside
+            elif FSharpType.IsRecord(ty, showAll) then
+                FSharpType.GetRecordFields(ty, showAll) |> Seq.map _.PropertyType |> findInside
+            elif FSharpType.IsUnion(ty, showAll) then
+                FSharpType.GetUnionCases(ty, showAll)
+                |> Seq.collect _.GetFields()
+                |> Seq.map _.PropertyType
+                |> findInside
+            else
+                []
+
+        find [] ty
+
+    [<return: Struct>]
+    let (|Construction|_|) (expr: Expr) =
+        match expr with
+        | NewTuple args
+        | NewStructTuple args
+        | NewRecord(_, args)
+        | NewUnionCase(_, args)
+        | NewArray(_, args) -> ValueSome args
+        | _ -> ValueNone
+
+    /// The types of the groups that the value of the expression holds, one for each place it holds a group in
+    let rec groupsIn (expr: Expr) =
+        match behindCasts expr with
+        | Construction args -> List.collect groupsIn args
+        | expr -> groupTysIn expr.Type
+
+    let holdsGroup (expr: Expr) = not (List.isEmpty (groupsIn expr))
+
     /// Whether the parameter takes a sequence
     let takesSequence (ty: Type) =
         ty.IsGenericType
@@ -1139,10 +1185,31 @@ module Query =
                 || Type.op_Equality (declaringType, typeof<string>)
                 || declaringType.Assembly = typeof<Unit>.Assembly)
 
-    /// Whether the method or constructor can use a group among its arguments as an object of its own
-    let holdsGroup (method: MethodBase) (args: Expr list) =
-        List.exists isGroupExpr args
+    /// Whether the sequence is one of values that hold groups
+    let isSequenceOfGroups (expr: Expr) =
+        let ty = (behindCasts expr).Type
+
+        ty.IsGenericType
+        && (takesSequence ty || isGroupingTy ty)
+        && not (List.isEmpty (groupTysIn (Array.last (ty.GetGenericArguments()))))
+
+    /// Whether the function gives a group, or a value that holds one, each time it is called. One that gives the group
+    /// as a sequence, as in 'groups.SelectMany(fun g -> g)', does not.
+    let rec givesGroup (func: Expr) =
+        match func with
+        | NewDelegate(_, _, body)
+        | Lambda(_, body) -> givesGroup body || (holdsGroup body && not (takesSequence body.Type))
+        | _ -> false
+
+    /// Whether the method or constructor can use a group among its arguments, or one that an argument holds, as an
+    /// object of its own
+    let usesGroupArgument (method: MethodBase) (args: Expr list) =
+        // The query builds the groups that a function of an operator gives where the operator gives them
+        (not (Type.op_Equality (method.DeclaringType, typeof<QueryBuilder>)) && List.exists givesGroup args)
+        || List.exists holdsGroup args
         && (not (onlyReadsSequences method)
+            // Two sequences of groups can be compared element by element
+            || (args |> List.filter isSequenceOfGroups).Length > 1
             || (
                 // The parameters as they are declared: the parameter of '(=)' takes any value, also in a call that
                 // compares two sequences
@@ -1155,54 +1222,41 @@ module Query =
                 args
                 |> List.indexed
                 |> List.exists (fun (i, arg) ->
-                    i < parameters.Length && isGroupExpr arg && not (takesSequence parameters.[i].ParameterType))))
+                    i < parameters.Length
+                    && holdsGroup arg
+                    // A list or a tuple with a group in it is not read as the group is
+                    && not (isGroupExpr arg && takesSequence parameters.[i].ParameterType))))
 
-    [<return: Struct>]
-    let (|Construction|_|) (expr: Expr) =
-        match expr with
-        | NewTuple args
-        | NewStructTuple args
-        | NewRecord(_, args)
-        | NewUnionCase(_, args)
-        | NewArray(_, args) -> ValueSome args
-        | _ -> ValueNone
-
-    /// The groups that a tuple, a record, a union case or an array holds, also through the ones inside it
-    let rec groupsIn (expr: Expr) =
-        match expr with
-        | Construction args -> List.collect groupsIn args
-        | _ ->
-            match behindCasts expr with
-            | Var v when isGroupingTy v.Type -> [ v ]
-            | _ -> []
-
-    /// Whether a query uses a group as an object of its own: gives it to something that can compare it with another
-    /// one, as in 'g.Equals g', 'obj.ReferenceEquals(g, g)', 'groups.Contains g' or a call of a function of the user's,
-    /// or puts the same group in a tuple twice. Reading the key of a group, passing it to a function of LINQ or
-    /// FSharp.Core that takes a sequence, or putting it in a tuple once, as in '(g.Key, g.Count(), g)', does not. The
-    /// result of a lambda is not a use either: the query builds the groups it yields where it yields them.
+    /// Whether a query uses a group as an object of its own: gives it, or a value that holds it, to something that can
+    /// compare it with another one, as in 'g.Equals g', '[ g ] = [ g ]', 'groups.Contains g' or a call of a function of
+    /// the user's, or puts two groups of one type, which can be the same group, in a tuple. Reading the key of a group,
+    /// passing it to a function of LINQ or FSharp.Core that takes a sequence, or putting it in a tuple once, as in
+    /// '(g.Key, g.Count(), g)', does not. What a query yields is not a use either: the query builds the groups it
+    /// yields where it yields them.
     let rec UsesGroupAsObject (expr: Expr) =
         match expr with
         | CallQueryBuilderYield(_, _, value) -> UsesGroupAsObject value
         // The translation expands these too
         | MacroReduction reduced -> UsesGroupAsObject reduced
-        | Let(v, group, body) when isGroupExpr group ->
+        | Let(v, group, body) when holdsGroup group ->
             UsesGroupAsObject group
             || UsesGroupAsObject(body.Substitute(fun v2 -> if v = v2 then Some group else None))
         | Call(receiver, methodInfo, args) ->
             let receiverHeld =
                 match receiver with
-                | Some receiver -> isGroupExpr receiver && Type.op_Equality (methodInfo.DeclaringType, typeof<obj>)
+                | Some receiver ->
+                    holdsGroup receiver
+                    && (not (isGroupExpr receiver) || Type.op_Equality (methodInfo.DeclaringType, typeof<obj>))
                 | None -> false
 
             receiverHeld
-            || holdsGroup methodInfo args
+            || usesGroupArgument methodInfo args
             || Option.exists UsesGroupAsObject receiver
             || List.exists UsesGroupAsObject args
-        | NewObject(constructor, args) -> holdsGroup constructor args || List.exists UsesGroupAsObject args
-        | Application(func, arg) -> isGroupExpr arg || UsesGroupAsObject func || UsesGroupAsObject arg
+        | NewObject(constructor, args) -> usesGroupArgument constructor args || List.exists UsesGroupAsObject args
+        | Application(func, arg) -> holdsGroup arg || UsesGroupAsObject func || UsesGroupAsObject arg
         | PropertyGet(receiver, _, args) ->
-            List.exists isGroupExpr args
+            List.exists holdsGroup args
             || Option.exists UsesGroupAsObject receiver
             || List.exists UsesGroupAsObject args
         | Construction args ->
@@ -1215,7 +1269,15 @@ module Query =
     /// Puts 'GroupsBuiltOnce' in front of every group of a query that uses a group as an object of its own, so that
     /// each group is one object, as it was in FSharp.Core 10.1. A query that does not is left as it is.
     let MarkGroupsBuiltOnce (query: Expr) =
-        if not (UsesGroupAsObject query) then
+        let rec makesGroups (expr: Expr) =
+            match expr with
+            | CallGroupBy _
+            | CallGroupValBy _ -> true
+            | ExprShape.ShapeVar _ -> false
+            | ExprShape.ShapeLambda(_, body) -> makesGroups body
+            | ExprShape.ShapeCombination(_, args) -> List.exists makesGroups args
+
+        if not (makesGroups query && UsesGroupAsObject query) then
             query
         else
             let mark (groups: Expr) =
