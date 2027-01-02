@@ -5863,34 +5863,61 @@ let PartialResolveLongIdentAsModuleOrNamespaceThenLazy (nenv: NameResolutionEnv)
         | _ -> Seq.empty
     | [] -> Seq.empty
 
+/// A name without a prefix cannot find these items: an object must come before them.
+let private isOnlyAvailableAfterDot item =
+    match item with
+    | Item.UnionCaseField _
+    | Item.AnonRecdField _ -> true
+    | Item.RecdField rfinfo -> not rfinfo.IsStatic
+    | Item.ILField finfo -> not finfo.IsStatic
+    | Item.Event einfo -> not einfo.IsStatic
+    | Item.Property(info = pinfo :: _) -> not pinfo.IsStatic
+    | Item.MethodGroup(methods = minfo :: _) -> minfo.IsInstance
+    | _ -> false
+
 // This is "on-demand" reimplementation of completion logic that is only used along one
 // pathway - `IsRelativeNameResolvableFromSymbol` - in the editor support for simplifying names
 let rec GetCompletionForItem (ncenv: NameResolver) (nenv: NameResolutionEnv) m ad plid (item: Item) : seq<Item> =
     seq {
         let g = ncenv.g
 
+        // The comparison costs much less than the visibility tests and the constructors of a type, so it comes first.
+        let isSameTycon tcref =
+            match item with
+            | EntityUse itemTcref -> tyconRefDefnEq g itemTcref tcref
+            | _ -> false
+
         match plid with
         |  "global" :: plid -> // this is deliberately not the mangled name
 
            yield! GetCompletionForItem ncenv nenv m ad plid item
 
+        |  [] when isOnlyAvailableAfterDot item -> ()
+
         |  [] ->
 
-           // Include all the entries in the eUnqualifiedItems table.
+           // Include the entries in the eUnqualifiedItems table that are this item.
            for uitem in nenv.eUnqualifiedItems.Values do
                match uitem with
                | Item.UnqualifiedType _ -> ()
-               | _ when not (ItemIsUnseen ad g ncenv.amap m UnseenItems.None uitem) ->
+               | _ when ItemsAreEffectivelyEqual g item uitem
+                        && not (ItemIsUnseen ad g ncenv.amap m UnseenItems.None uitem) ->
                    yield uitem
                | _ -> ()
 
            match item with
            | Item.ModuleOrNamespaces _ ->
-               yield! GetVisibleNamespacesAndModulesAtPoint ncenv nenv OpenQualified m ad UnseenItems.None |> List.map ItemForModuleOrNamespaceRef
+               let isInScope =
+                   nenv.ModulesAndNamespaces OpenQualified
+                   |> NameMultiMap.existsInRange (ItemForModuleOrNamespaceRef >> ItemsAreEffectivelyEqual g item)
+
+               if isInScope then
+                   yield! GetVisibleNamespacesAndModulesAtPoint ncenv nenv OpenQualified m ad UnseenItems.None |> List.map ItemForModuleOrNamespaceRef
 
            | Item.Types _ ->
                for tcref in nenv.TyconsByDemangledNameAndArity(OpenQualified).Values do
-                   if not tcref.IsFSharpException
+                   if isSameTycon tcref
+                      && not tcref.IsFSharpException
                       && not (tcref.LogicalName.Contains ",")
                       && not (IsTyconUnseen ad g ncenv.amap m UnseenItems.None tcref)
                    then yield ItemOfTyconRef ncenv m tcref
@@ -5906,7 +5933,7 @@ let rec GetCompletionForItem (ncenv: NameResolver) (nenv: NameResolutionEnv) m a
            | Item.CtorGroup _
            | Item.UnqualifiedType _ ->
                for tcref in nenv.TyconsByDemangledNameAndArity(OpenQualified).Values do
-                   if not (IsTyconUnseen ad g ncenv.amap m UnseenItems.None tcref) then
+                   if isSameTycon tcref && not (IsTyconUnseen ad g ncenv.amap m UnseenItems.None tcref) then
                        match InfosForTyconConstructors ncenv m ad tcref with
                        | Some info -> yield info
                        | _ -> ()
