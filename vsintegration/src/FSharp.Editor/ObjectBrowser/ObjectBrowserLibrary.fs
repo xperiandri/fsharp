@@ -410,7 +410,7 @@ type internal FSharpObjectBrowserLibrary(workspace: VisualStudioWorkspace, libra
                 if parts.Count = 0 then
                     ValueNone
                 else
-                    ValueSome(String.Join(".", parts))
+                    ValueSome(parts |> String.concat ".")
 
             ValueSome(navInfoFactory.Create(library, referenceOwner, join namespaceParts, join classParts, memberName))
 

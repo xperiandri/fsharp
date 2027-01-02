@@ -9,15 +9,18 @@ open System.Text.RegularExpressions
 
 open FSharp.Compiler.Symbols
 
+/// <summary>
 /// The names the C# library gives to what an assembly declares. It finds a member only by exactly the text of
-/// its own row, `IndexOf(string, int)`, so this repeats the format of Roslyn's `CSharpLibraryService`. The names
-/// of tuple items are missing, FCS does not report them.
+/// its own row, <c>IndexOf(string, int)</c>, so this repeats the format of
+/// <see cref="T:Microsoft.VisualStudio.LanguageServices.CSharp.ObjectBrowser.CSharpLibraryService"/>.
+/// The names of tuple items are missing, FCS does not report them.
+/// </summary>
 [<RequireQualifiedAccess>]
 module internal CSharpNames =
 
     let private keywords =
         dict
-            [
+            [|
                 "System.Boolean", "bool"
                 "System.Byte", "byte"
                 "System.Char", "char"
@@ -34,11 +37,11 @@ module internal CSharpNames =
                 "System.UInt32", "uint"
                 "System.UInt64", "ulong"
                 "System.Void", "void"
-            ]
+            |]
 
     let private operators =
         dict
-            [
+            [|
                 "op_Addition", "+"
                 "op_BitwiseAnd", "&"
                 "op_BitwiseOr", "|"
@@ -64,12 +67,14 @@ module internal CSharpNames =
                 "op_UnaryNegation", "-"
                 "op_UnaryPlus", "+"
                 "op_UnsignedRightShift", ">>>"
-            ]
+            |]
 
     let private arity = Regex(@"`(\d+)", RegexOptions.CultureInvariant)
 
-    /// Compiled names carry only the number of type parameters: ``Dictionary`2.KeyCollection``. In metadata
+    /// <summary>
+    /// Compiled names carry only the number of type parameters: <c>Dictionary`2.KeyCollection</c>. In metadata
     /// a nested type repeats the parameters of its containers, so its own list covers the whole name.
+    /// </summary>
     let withTypeArguments (arguments: string[]) (compiledName: string) =
         let name = StringBuilder()
         let mutable copied = 0
@@ -91,7 +96,7 @@ module internal CSharpNames =
 
         name.Append(compiledName, copied, compiledName.Length - copied).ToString()
 
-    /// C# writes `nint` where the two are one type, and there the type has the interfaces of a number.
+    /// <summary>C# writes <c>nint</c> where the two are one type, and there the type has the interfaces of a number.</summary>
     let private isNumericIntPtr (definition: FSharpEntity) =
         definition.DeclaredInterfaces
         |> Seq.exists (fun interfaceType ->
@@ -107,11 +112,11 @@ module internal CSharpNames =
         if fsharpType.IsGenericParameter then
             fsharpType.GenericParameter.Name
         elif fsharpType.IsStructTupleType then
-            $"""(%s{String.Join(", ", arguments ())})"""
+            $"""(%s{arguments () |> String.concat ", "})"""
         elif fsharpType.IsTupleType then
-            $"""System.Tuple<%s{String.Join(", ", arguments ())}>"""
+            $"""System.Tuple<%s{arguments () |> String.concat ", "}>"""
         elif fsharpType.IsFunctionType then
-            $"""Microsoft.FSharp.Core.FSharpFunc<%s{String.Join(", ", arguments ())}>"""
+            $"""Microsoft.FSharp.Core.FSharpFunc<%s{arguments () |> String.concat ", "}>"""
         else
             let definition = fsharpType.TypeDefinition
 
@@ -135,7 +140,7 @@ module internal CSharpNames =
                     | "voidptr" -> "void*"
                     | _ -> definition.DisplayName
 
-    /// The brackets of the outer array come first: an array of `int[,]` is `int[][,]`.
+    /// <summary>The brackets of the outer array come first: an array of <c>int[,]</c> is <c>int[][,]</c>.</summary>
     and private arrayName brackets (fsharpType: FSharpType) =
         if fsharpType.HasTypeDefinition && fsharpType.TypeDefinition.IsArrayType then
             let commas = String(',', fsharpType.TypeDefinition.ArrayRank - 1)
@@ -144,12 +149,10 @@ module internal CSharpNames =
             typeName fsharpType + brackets
 
     let private parameterTypes (value: FSharpMemberOrFunctionOrValue) =
-        String.Join(
-            ", ",
-            value.CurriedParameterGroups
-            |> Seq.concat
-            |> Seq.map (fun parameter -> typeName parameter.Type)
-        )
+        value.CurriedParameterGroups
+        |> Seq.concat
+        |> Seq.map (fun parameter -> typeName parameter.Type)
+        |> String.concat ", "
 
     let private methodName (value: FSharpMemberOrFunctionOrValue) =
         match value.CompiledName with
@@ -159,7 +162,7 @@ module internal CSharpNames =
             match operators.TryGetValue name with
             | true, token -> $"operator %s{token}"
             | _ when value.GenericParameters.Count = 0 -> name
-            | _ -> $"""%s{name}<%s{String.Join(", ", value.GenericParameters |> Seq.map _.Name)}>"""
+            | _ -> $"""%s{name}<%s{value.GenericParameters |> Seq.map _.Name |> String.concat ", "}>"""
 
     let private valueName (value: FSharpMemberOrFunctionOrValue) =
         if value.IsEvent then
