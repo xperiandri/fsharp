@@ -1716,7 +1716,7 @@ let MakeBindingsForUnionAugmentation g (tycon: Tycon) (vals: ValRef list) =
 
 // Guard deep recursion with a catchable exception, as C# records' PrintMembers do, when the runtime provides
 // it. A type whose fields are all primitive cannot nest, so it skips the guard.
-let mkToStringRecursionGuard (g: TcGlobals, m: Text.range, fieldTys: TType list, body: Expr) =
+let mkToStringRecursionGuard (g: TcGlobals, m: Text.range, fieldTys: TType seq, body: Expr) =
     let isPrimitive (ty: TType) =
         isIntegerTy g ty
         || isFpTy g ty
@@ -1727,7 +1727,7 @@ let mkToStringRecursionGuard (g: TcGlobals, m: Text.range, fieldTys: TType list,
         || isUnitTy g ty
         || isEnumTy g ty
 
-    if fieldTys |> List.forall isPrimitive then
+    if fieldTys |> Seq.forall isPrimitive then
         body
     else
         match g.TryFindSysILTypeRef "System.Runtime.CompilerServices.RuntimeHelpers" with
@@ -1784,23 +1784,24 @@ let mkRecdToString (g: TcGlobals, amap: Import.ImportMap, tcref: TyconRef, tycon
     let tinst, ty = mkMinimalTy g tcref
     let thisv, thise = mkThisVar g m ty
 
-    let fieldParts =
-        tcref.AllInstanceFieldsAsList
-        |> List.mapi (fun i fspec ->
-            let fref = tcref.MakeNestedRecdFieldRef fspec
-            let value = mkFieldToString (g, amap, m, mkRecdFieldGetViaExprAddr (thise, fref, tinst, m))
-            let nameEq = mkString g m (fspec.DisplayNameCore + " = ")
-            if i = 0 then [ nameEq; value ] else [ mkString g m "; "; nameEq; value ])
-        |> List.concat
+    let fields = tcref.AllFieldsArray |> Array.filter (fun fspec -> not fspec.IsStatic)
 
-    let close =
-        if List.isEmpty fieldParts then
+    let parts =
+        [
+            mkString g m openBrace
+
+            for i in 0 .. fields.Length - 1 do
+                if i > 0 then
+                    mkString g m "; "
+
+                mkString g m (fields[i].DisplayNameCore + " = ")
+                mkFieldToString (g, amap, m, mkRecdFieldGetViaExprAddr (thise, tcref.MakeNestedRecdFieldRef fields[i], tinst, m))
+
             // Avoid a double space in an empty record.
-            closeBrace.TrimStart()
-        else closeBrace
-    let parts = mkString g m openBrace :: fieldParts @ [ mkString g m close ]
-    let fieldTys = tcref.AllInstanceFieldsAsList |> List.map (fun fspec -> fspec.FormalType)
-    thisv, mkToStringRecursionGuard (g, m, fieldTys, mkStringConcat (g, m, parts))
+            mkString g m (if Array.isEmpty fields then closeBrace.TrimStart() else closeBrace)
+        ]
+
+    thisv, mkToStringRecursionGuard (g, m, fields |> Seq.map _.FormalType, mkStringConcat (g, m, parts))
 
 // A union's ToString as a match over the cases building "CaseName(f0, f1, ...)" (or just "CaseName" for a
 // nullary case).
@@ -1812,24 +1813,26 @@ let mkUnionToString (g: TcGlobals, amap: Import.ImportMap, tcref: TyconRef, tyco
 
     let mkResult (ucase: UnionCase) =
         let cref = tcref.MakeNestedUnionCaseRef ucase
-        let rfields = ucase.RecdFields
 
-        if isNil rfields then
+        if ucase.IsNullary then
             mkString g m ucase.DisplayNameCore
         else
             // provene is an expression proven to be of this case (the value itself for struct unions,
             // otherwise a 'UnionCaseProof'), from which fields can be read.
             let mkBody (provene: Expr) =
-                let fieldStrs =
-                    rfields
-                    |> List.mapi (fun j _ -> mkFieldToString (g, amap, m, mkUnionCaseFieldGetProvenViaExprAddr (provene, cref, tinst, j, m)))
+                let parts =
+                    [
+                        mkString g m (ucase.DisplayNameCore + "(")
 
-                let sep = mkString g m ", "
+                        for j in 0 .. ucase.RecdFieldsArray.Length - 1 do
+                            if j > 0 then
+                                mkString g m ", "
 
-                let fieldsWithSeps =
-                    fieldStrs |> List.mapi (fun i fe -> if i = 0 then [ fe ] else [ sep; fe ]) |> List.concat
+                            mkFieldToString (g, amap, m, mkUnionCaseFieldGetProvenViaExprAddr (provene, cref, tinst, j, m))
 
-                let parts = mkString g m (ucase.DisplayNameCore + "(") :: fieldsWithSeps @ [ mkString g m ")" ]
+                        mkString g m ")"
+                    ]
+
                 mkStringConcat (g, m, parts)
 
             if cref.Tycon.IsStructOrEnumTycon then
@@ -1847,7 +1850,7 @@ let mkUnionToString (g: TcGlobals, amap: Import.ImportMap, tcref: TyconRef, tyco
     let dtree = TDSwitch(thise, cases, None, m)
 
     let fieldTys =
-        tcref.UnionCasesAsList |> List.collect (fun uc -> uc.RecdFields) |> List.map (fun rf -> rf.FormalType)
+        tcref.UnionCasesArray |> Seq.collect _.RecdFieldsArray |> Seq.map _.FormalType
 
     thisv, mkToStringRecursionGuard (g, m, fieldTys, mbuilder.Close(dtree, m, g.string_ty))
 
