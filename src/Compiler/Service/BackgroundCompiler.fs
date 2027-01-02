@@ -34,6 +34,15 @@ type FileVersion = int
 
 type FSharpProjectSnapshot = ProjectSnapshot.FSharpProjectSnapshot
 
+/// The builder for one version of the options of a project
+[<ReferenceEquality>]
+type BuilderVersion =
+    {
+        Options: FSharpProjectOptions
+        Node: GraphNode<IncrementalBuilder option * FSharpDiagnostic[]>
+        mutable LastUse: int64
+    }
+
 type internal IBackgroundCompiler =
 
     /// Type-check the result obtained by parsing. Force the evaluation of the antecedent type checking context if needed.
@@ -462,36 +471,97 @@ type internal BackgroundCompiler
     // live information than anything else in the F# Language Service, since it holds up to 3 (projectCacheStrongSize) background project builds
     // strongly.
     //
-    /// Cache of builds keyed by options.
+    /// Cache of builds keyed by project. Requests from before and after a change of the options of a project can run at the same time.
+    /// So a project keeps a builder for each version of its options that a running request has used, the one used last at the end.
     let gate = obj ()
 
     let incrementalBuildersCache =
-        MruCache<AnyCallerThreadToken, FSharpProjectOptions, GraphNode<IncrementalBuilder option * FSharpDiagnostic[]>>(
+        MruCache<AnyCallerThreadToken, FSharpProjectOptions, BuilderVersion[]>(
             keepStrongly = projectCacheSize,
             keepMax = projectCacheSize,
-            areSame = FSharpProjectOptions.AreSameForChecking,
-            areSimilar = FSharpProjectOptions.UseSameProject
+            areSame = FSharpProjectOptions.UseSameProject
         )
 
+    /// Orders the starts of the requests and the uses of the builders
+    let mutable clock = 0L
+
+    /// The oldest is the first
+    let startsOfRunningRequests = ResizeArray<int64>()
+
+    let tick () =
+        clock <- clock + 1L
+        clock
+
+    /// Until the request disposes the result, requests with other options do not drop the builders that it uses
+    let startRequest () =
+        let start =
+            lock gate (fun () ->
+                let start = tick ()
+                startsOfRunningRequests.Add start
+                start)
+
+        { new IDisposable with
+            member _.Dispose() =
+                lock gate (fun () -> startsOfRunningRequests.Remove start |> ignore)
+        }
+
+    let setLastUsedVersion version others =
+        let oldestStart =
+            if startsOfRunningRequests.Count = 0 then
+                Int64.MaxValue
+            else
+                startsOfRunningRequests[0]
+
+        let versions =
+            [|
+                for other in others do
+                    if other <> version && other.LastUse > oldestStart then
+                        other
+                version
+            |]
+
+        incrementalBuildersCache.Set(AnyCallerThread, version.Options, versions)
+
+    let isVersionOf options version =
+        FSharpProjectOptions.AreSameForChecking(version.Options, options)
+
     let tryGetBuilderNode options =
-        lock gate (fun () -> incrementalBuildersCache.TryGet(AnyCallerThread, options))
+        lock gate (fun () ->
+            match incrementalBuildersCache.TryGet(AnyCallerThread, options) with
+            | None -> None
+            | Some versions ->
+                match versions |> Array.tryFind (isVersionOf options) with
+                | None -> None
+                | Some version ->
+                    version.LastUse <- tick ()
+
+                    if versions.Length > 1 then
+                        setLastUsedVersion version versions
+
+                    Some version.Node)
 
     let tryGetSimilarBuilder options : Async<IncrementalBuilder option * FSharpDiagnostic[]> option =
-        lock gate (fun () -> incrementalBuildersCache.TryGetSimilar(AnyCallerThread, options))
-        |> Option.map (fun x -> x.GetOrComputeValue())
-
-    let tryGetAnyBuilder options : Async<IncrementalBuilder option * FSharpDiagnostic[]> option =
-        lock gate (fun () -> incrementalBuildersCache.TryGetAny(AnyCallerThread, options))
-        |> Option.map (fun x -> x.GetOrComputeValue())
+        lock gate (fun () -> incrementalBuildersCache.TryGet(AnyCallerThread, options))
+        |> Option.map (fun versions -> (Array.last versions).Node.GetOrComputeValue())
 
     let createBuilderNode (options, userOpName, ct: CancellationToken) =
         lock gate (fun () ->
             if ct.IsCancellationRequested then
                 GraphNode.FromResult(None, [||])
             else
-                let getBuilderNode = GraphNode(CreateOneIncrementalBuilder(options, userOpName))
-                incrementalBuildersCache.Set(AnyCallerThread, options, getBuilderNode)
-                getBuilderNode)
+                let version =
+                    {
+                        Options = options
+                        Node = GraphNode(CreateOneIncrementalBuilder(options, userOpName))
+                        LastUse = tick ()
+                    }
+
+                incrementalBuildersCache.TryGet(AnyCallerThread, options)
+                |> Option.defaultValue [||]
+                |> Array.filter (isVersionOf options >> not)
+                |> setLastUsedVersion version
+
+                version.Node)
 
     /// Replaces the builder node the caller has observed (if any), unless a concurrent request already did so,
     /// in which case that node is reused instead of creating a second builder for the same project.
@@ -545,8 +615,8 @@ type internal BackgroundCompiler
             getSimilarOrCreateBuilder (options, userOpName)
 
     let getAnyBuilder (options, userOpName) =
-        match tryGetAnyBuilder options with
-        | Some getBuilder -> getBuilder
+        match tryGetBuilderNode options with
+        | Some node -> node.GetOrComputeValue()
         | _ -> getOrCreateBuilder (options, userOpName)
 
     static let mutable actualParseFileCount = 0
@@ -660,6 +730,7 @@ type internal BackgroundCompiler
                     "BackgroundCompiler.GetBackgroundParseResultsForFileInProject"
                     [| Activity.Tags.fileName, fileName; Activity.Tags.userOpName, userOpName |]
 
+            use _ = startRequest ()
             let! builderOpt, creationDiags = getOrCreateBuilder (options, userOpName)
 
             match builderOpt with
@@ -807,6 +878,7 @@ type internal BackgroundCompiler
 
             let! cachedResults =
                 async {
+                    use _ = startRequest ()
                     let! builderOpt, creationDiags = getAnyBuilder (options, userOpName)
 
                     match builderOpt with
@@ -859,6 +931,7 @@ type internal BackgroundCompiler
                         Activity.Tags.userOpName, userOpName
                     |]
 
+            use _ = startRequest ()
             let! builderOpt, creationDiags = getOrCreateBuilder (options, userOpName)
 
             match builderOpt with
@@ -902,6 +975,7 @@ type internal BackgroundCompiler
                         Activity.Tags.userOpName, userOpName
                     |]
 
+            use _ = startRequest ()
             let! builderOpt, creationDiags = getOrCreateBuilder (options, userOpName)
 
             match builderOpt with
@@ -971,11 +1045,24 @@ type internal BackgroundCompiler
                         Activity.Tags.userOpName, userOpName
                     |]
 
+            use _ = startRequest ()
             let! builderOpt, _ = getOrCreateBuilder (options, userOpName)
 
             match builderOpt with
-            | None -> return ()
-            | Some builder -> do! builder.NotifyFileChanged(fileName, DateTime.UtcNow)
+            | None -> ()
+            | Some builder ->
+                do! builder.NotifyFileChanged(fileName, DateTime.UtcNow)
+
+                let versions =
+                    lock gate (fun () -> incrementalBuildersCache.TryGet(AnyCallerThread, options))
+                    |> Option.defaultValue [||]
+
+                // A builder that is not created yet reads the file later
+                for version in versions do
+                    match version.Node.TryPeekValue() with
+                    | ValueSome(Some other, _) when other <> builder && other.ContainsFile fileName ->
+                        do! other.NotifyFileChanged(fileName, DateTime.UtcNow)
+                    | _ -> ()
         }
 
     /// Fetch the check information from the background compiler (which checks w.r.t. the FileSystem API)
@@ -990,6 +1077,7 @@ type internal BackgroundCompiler
                         Activity.Tags.userOpName, userOpName
                     |]
 
+            use _ = startRequest ()
             let! builderOpt, creationDiags = getOrCreateBuilder (options, userOpName)
 
             match builderOpt with
@@ -1100,6 +1188,7 @@ type internal BackgroundCompiler
                         "symbol", symbol.FullName
                     |]
 
+            use _ = startRequest ()
             let! builderOpt, _ = getOrCreateBuilderWithInvalidationFlag (options, canInvalidateProject, userOpName)
 
             match builderOpt with
@@ -1127,6 +1216,7 @@ type internal BackgroundCompiler
                         Activity.Tags.userOpName, userOpName
                     |]
 
+            use _ = startRequest ()
             let! builderOpt, _ = getOrCreateBuilder (options, userOpName)
 
             match builderOpt with
@@ -1182,6 +1272,7 @@ type internal BackgroundCompiler
     member private _.ParseAndCheckProjectImpl(options, userOpName) =
         async {
 
+            use _ = startRequest ()
             let! builderOpt, creationDiags = getOrCreateBuilder (options, userOpName)
 
             match builderOpt with

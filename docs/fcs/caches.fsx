@@ -26,6 +26,7 @@ Each FSharpChecker object maintains a set of caches.  These are
   will be one of these projects.  When analyzing large collections of projects, this cache usually occupies by far the most memory.
   Increasing the size of this cache can dramatically decrease incremental computation of project-wide checking, or of checking
   individual files within a project, but can very greatly increase memory usage.
+  While requests with different options of a project run at the same time, the project has a checking state for each of them.
 
 * ``braceMatchCache`` - an MRU cache of size ``braceMatchCacheSize`` (default = 5) keeping the results of calls to MatchBraces, keyed by filename, source and project options.
 
