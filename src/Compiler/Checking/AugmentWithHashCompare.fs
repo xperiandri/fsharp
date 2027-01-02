@@ -1788,17 +1788,17 @@ let mkRecdToString (g: TcGlobals, amap: Import.ImportMap, tcref: TyconRef, tycon
 
     let parts =
         [
-            mkString g m openBrace
+            yield mkString g m openBrace
 
             for i in 0 .. fields.Length - 1 do
                 if i > 0 then
-                    mkString g m "; "
+                    yield mkString g m "; "
 
-                mkString g m (fields[i].DisplayNameCore + " = ")
-                mkFieldToString (g, amap, m, mkRecdFieldGetViaExprAddr (thise, tcref.MakeNestedRecdFieldRef fields[i], tinst, m))
+                yield mkString g m (fields[i].DisplayNameCore + " = ")
+                yield mkFieldToString (g, amap, m, mkRecdFieldGetViaExprAddr (thise, tcref.MakeNestedRecdFieldRef fields[i], tinst, m))
 
             // Avoid a double space in an empty record.
-            mkString g m (if Array.isEmpty fields then closeBrace.TrimStart() else closeBrace)
+            yield mkString g m (if Array.isEmpty fields then closeBrace.TrimStart() else closeBrace)
         ]
 
     thisv, mkToStringRecursionGuard (g, m, fields |> Seq.map _.FormalType, mkStringConcat (g, m, parts))
@@ -1822,15 +1822,15 @@ let mkUnionToString (g: TcGlobals, amap: Import.ImportMap, tcref: TyconRef, tyco
             let mkBody (provene: Expr) =
                 let parts =
                     [
-                        mkString g m (ucase.DisplayNameCore + "(")
+                        yield mkString g m (ucase.DisplayNameCore + "(")
 
                         for j in 0 .. ucase.RecdFieldsArray.Length - 1 do
                             if j > 0 then
-                                mkString g m ", "
+                                yield mkString g m ", "
 
-                            mkFieldToString (g, amap, m, mkUnionCaseFieldGetProvenViaExprAddr (provene, cref, tinst, j, m))
+                            yield mkFieldToString (g, amap, m, mkUnionCaseFieldGetProvenViaExprAddr (provene, cref, tinst, j, m))
 
-                        mkString g m ")"
+                        yield mkString g m ")"
                     ]
 
                 mkStringConcat (g, m, parts)
