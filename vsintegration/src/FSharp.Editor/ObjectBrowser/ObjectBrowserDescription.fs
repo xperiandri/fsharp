@@ -60,15 +60,25 @@ module internal ObjectBrowserDescription =
         text.ToString().Trim()
 
     let private addContainerLink description (navInfoFactory: FSharpNavInfoFactory) (navPath: ObjectNavPath) =
-        let containerName, containerNavInfo =
+        let containerName, containerPath =
             match navPath.Member, navPath.Class, navPath.Namespace with
-            | ValueSome _, ValueSome className, ns -> ValueSome className, navInfoFactory.Create(navPath.Library, ns, ValueSome className)
-            | ValueNone, ValueSome _, ValueSome ns -> ValueSome ns, navInfoFactory.Create(navPath.Library, ValueSome ns)
-            | _ -> ValueNone, navInfoFactory.Create(navPath.Library)
+            | ValueSome _, (ValueSome _ as className), _ ->
+                className,
+                { navPath with
+                    Member = ValueNone
+                    CanonicalMember = ValueNone
+                }
+            | ValueNone, ValueSome _, (ValueSome _ as ns) ->
+                ns,
+                { ObjectNavPath.OfLibrary navPath.Library with
+                    Namespace = ns
+                }
+            | _ -> ValueNone, ObjectNavPath.OfLibrary navPath.Library
 
         match containerName with
         | ValueNone -> ()
         | ValueSome containerName ->
+            let containerNavInfo = navInfoFactory.Create(containerPath, ValueNone)
             add description VSOBDESCRIPTIONSECTION.OBDS_MISC Environment.NewLine
 
             match SR.ObjectBrowserMemberOf().Split([| "{0}" |], StringSplitOptions.None) with

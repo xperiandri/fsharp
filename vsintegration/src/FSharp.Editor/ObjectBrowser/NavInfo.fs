@@ -14,6 +14,29 @@ module internal NavInfoName =
     let asInCSharp (name: string) =
         name.Replace("<'", "<").Replace(", '", ", ")
 
+/// Names a symbol as its own declaration does, whatever type arguments its row shows.
+[<NoComparison; NoEquality>]
+type internal ObjectNavPath =
+    {
+        Library: string
+        Namespace: string voption
+        Class: string voption
+        Member: string voption
+        /// The names of the type and of the member in the library that lists their assembly for C# and VB too.
+        CanonicalClass: string voption
+        CanonicalMember: string voption
+    }
+
+    static member OfLibrary name =
+        {
+            Library = name
+            Namespace = ValueNone
+            Class = ValueNone
+            Member = ValueNone
+            CanonicalClass = ValueNone
+            CanonicalMember = ValueNone
+        }
+
 [<Sealed>]
 type internal FSharpNavInfoNode(name: string, listType: _LIB_LISTTYPE) =
 
@@ -47,7 +70,7 @@ type internal FSharpNavInfoNodeEnum private (nodes: FSharpNavInfoNode[], startPo
             let capacity =
                 match rgelt with
                 | null -> 0
-                | rgelt -> min (int celt) rgelt.Length
+                | rgelt -> int (min celt (uint32 rgelt.Length))
 
             let fetched = min capacity (nodes.Length - position)
 
@@ -57,7 +80,7 @@ type internal FSharpNavInfoNodeEnum private (nodes: FSharpNavInfoNode[], startPo
             position <- position + fetched
             pceltFetched <- uint32 fetched
 
-            if fetched = int celt then
+            if uint32 fetched = celt then
                 VSConstants.S_OK
             else
                 VSConstants.S_FALSE
@@ -67,27 +90,17 @@ type internal FSharpNavInfoNodeEnum private (nodes: FSharpNavInfoNode[], startPo
             VSConstants.S_OK
 
         member _.Skip(celt) =
-            let requested = position + int celt
-            position <- min nodes.Length requested
-
-            if requested > nodes.Length then
+            if celt > uint32 (nodes.Length - position) then
+                position <- nodes.Length
                 VSConstants.S_FALSE
             else
+                position <- position + int celt
                 VSConstants.S_OK
 
 /// An ordered path identifying one Object Browser or Class View node:
 /// [reference owner, "Project References"] -> library -> namespace -> class -> member.
 [<Sealed>]
-type internal FSharpNavInfo
-    (
-        libraryGuid: Guid,
-        libraryName: string,
-        referenceOwnerName: string voption,
-        namespaceName: string voption,
-        className: string voption,
-        memberName: string voption,
-        canonicalMemberName: string voption
-    ) =
+type internal FSharpNavInfo(libraryGuid: Guid, path: ObjectNavPath, referenceOwnerName: string voption) =
 
     let nodesFor name listType expandDottedNames =
         match name with
@@ -106,18 +119,18 @@ type internal FSharpNavInfo
                 FSharpNavInfoNode(SR.ObjectBrowserProjectReferences(), _LIB_LISTTYPE.LLT_HIERARCHY)
             | ValueNone -> ()
 
-            FSharpNavInfoNode(libraryName, _LIB_LISTTYPE.LLT_PACKAGE)
-            yield! nodesFor namespaceName _LIB_LISTTYPE.LLT_NAMESPACES expandDottedNames
+            FSharpNavInfoNode(path.Library, _LIB_LISTTYPE.LLT_PACKAGE)
+            yield! nodesFor path.Namespace _LIB_LISTTYPE.LLT_NAMESPACES expandDottedNames
             yield! nodesFor className _LIB_LISTTYPE.LLT_CLASSES expandDottedNames
             yield! nodesFor memberName _LIB_LISTTYPE.LLT_MEMBERS false
         |]
 
-    let presentationNodes = createNodes false className memberName
+    let presentationNodes = createNodes false path.Class path.Member
 
     /// When Object Browser shows the row of another library for an assembly, it makes the path in that library
     /// from these nodes.
     let canonicalNodes =
-        createNodes true (className |> ValueOption.map NavInfoName.asInCSharp) canonicalMemberName
+        createNodes true path.CanonicalClass path.CanonicalMember
         |> Array.filter (fun node -> node.ListType <> _LIB_LISTTYPE.LLT_HIERARCHY)
 
     /// Class View paths start with a (package, hierarchy) pair that Object Browser must not be shown.
@@ -181,17 +194,18 @@ type internal FSharpNavInfoFactory(libraryGuid: Guid) =
 
     member _.LibraryGuid = libraryGuid
 
-    member _.Create(libraryName, referenceOwnerName, namespaceName, className, memberName, canonicalMemberName) : IVsNavInfo =
-        FSharpNavInfo(libraryGuid, libraryName, referenceOwnerName, namespaceName, className, memberName, canonicalMemberName)
+    member _.Create(path, referenceOwnerName) : IVsNavInfo =
+        FSharpNavInfo(libraryGuid, path, referenceOwnerName)
 
     member this.Create(libraryName, referenceOwnerName, namespaceName, className, memberName) =
-        this.Create(libraryName, referenceOwnerName, namespaceName, className, memberName, memberName)
-
-    member this.Create(libraryName) =
-        this.Create(libraryName, ValueNone, ValueNone, ValueNone, ValueNone)
-
-    member this.Create(libraryName, namespaceName) =
-        this.Create(libraryName, ValueNone, namespaceName, ValueNone, ValueNone)
-
-    member this.Create(libraryName, namespaceName, className) =
-        this.Create(libraryName, ValueNone, namespaceName, className, ValueNone)
+        this.Create(
+            {
+                Library = libraryName
+                Namespace = namespaceName
+                Class = className
+                Member = memberName
+                CanonicalClass = className |> ValueOption.map NavInfoName.asInCSharp
+                CanonicalMember = memberName
+            },
+            referenceOwnerName
+        )

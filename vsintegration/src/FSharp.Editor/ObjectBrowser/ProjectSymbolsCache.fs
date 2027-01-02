@@ -15,7 +15,7 @@ open Microsoft.CodeAnalysis
 /// changed only under `gate`.
 [<Sealed>]
 type internal ProjectSymbolsCache
-    (currentSolution: unit -> Solution, check: Project -> Task<ProjectSymbols>, waitBeforeRecheck: unit -> Task) =
+    (currentSolution: unit -> Solution, check: Project -> CancellationToken -> Task<ProjectSymbols>, waitBeforeRecheck: unit -> Task) =
 
     let gate = obj ()
     let symbols = Dictionary<ProjectId, ProjectSymbols>()
@@ -23,7 +23,8 @@ type internal ProjectSymbolsCache
     /// Projects edited since a check read them.
     let stale = HashSet<ProjectId>()
 
-    let checking = HashSet<ProjectId>()
+    /// The checks in flight.
+    let checking = Dictionary<ProjectId, CancellationTokenSource>()
 
     /// Projects replaced since the check in flight read them.
     let outdated = HashSet<ProjectId>()
@@ -37,6 +38,7 @@ type internal ProjectSymbolsCache
     /// Every value is used once, so a version never comes back to one that a list has already seen.
     let referencesVersions = Dictionary<ProjectId, uint32>()
 
+    let mutable isDisposed = false
     let mutable lastReferencesVersion = 0u
     let mutable packageVersion = 0u
     let mutable contentVersion = 0u
@@ -68,14 +70,25 @@ type internal ProjectSymbolsCache
         symbols.Remove projectId |> ignore
         invalidateReferences projectId |> ignore
 
-        if checking.Contains projectId then
+        if checking.ContainsKey projectId then
             outdated.Add projectId |> ignore
 
-    /// The marks of a project that is gone or starts anew go with its symbols.
+    /// Nobody waits for such a check any more, and it holds a place that others wait for. `Cancel` runs the rest of
+    /// the check, which changes the state that the caller is in the middle of changing, so it gets its own thread.
+    let cancel (running: CancellationTokenSource) =
+        Task.Run(Action running.Cancel) |> ignore
+
+    /// The marks of a project that is gone or starts anew go with its symbols. A project that is only replaced keeps
+    /// its check until the end: while a solution loads that happens many times in a row, and every new check would
+    /// start from nothing.
     let remove projectId =
         drop projectId
         stale.Remove projectId |> ignore
         staleReferences.Remove projectId |> ignore
+
+        match checking.TryGetValue projectId with
+        | true, running -> cancel running
+        | _ -> ()
 
     /// The projects that see what this one declares, as `solution` has them.
     let dependentsOf (solution: Solution) projectId : seq<ProjectId> =
@@ -90,7 +103,7 @@ type internal ProjectSymbolsCache
         let mutable isNew = false
 
         for projectId in projectIds do
-            if symbols.ContainsKey projectId || checking.Contains projectId then
+            if symbols.ContainsKey projectId || checking.ContainsKey projectId then
                 let isNewEdit = stale.Add projectId
 
                 if invalidateReferences projectId || isNewEdit then
@@ -138,10 +151,18 @@ type internal ProjectSymbolsCache
                 false)
 
     let rec startCheck projectId =
-        let struct (starts, isRecheck) =
-            lock gate (fun () -> struct (checking.Add projectId, symbols.ContainsKey projectId))
+        let struct (started, isRecheck) =
+            lock gate (fun () ->
+                if isDisposed || checking.ContainsKey projectId then
+                    struct (ValueNone, false)
+                else
+                    let running = new CancellationTokenSource()
+                    checking[projectId] <- running
+                    struct (ValueSome running.Token, symbols.ContainsKey projectId))
 
-        if starts then
+        match started with
+        | ValueNone -> ()
+        | ValueSome cancellationToken ->
             backgroundTask {
                 let mutable result = ValueNone
 
@@ -150,18 +171,18 @@ type internal ProjectSymbolsCache
                     if isRecheck then
                         do! waitBeforeRecheck ()
 
-                    do! checkThrottle.WaitAsync()
+                    do! checkThrottle.WaitAsync cancellationToken
 
                     try
                         match readForCheck projectId with
                         | ValueNone -> ()
                         | ValueSome project ->
-                            let! projectSymbols = check project
+                            let! projectSymbols = check project cancellationToken
                             result <- ValueSome projectSymbols
                     finally
                         checkThrottle.Release() |> ignore
                 with
-                // A project whose options are not ready raises this: a "not yet", not a failure.
+                // A project whose options are not ready raises this too: a "not yet", not a failure.
                 | :? OperationCanceledException -> ()
                 | ex -> Trace.TraceError($"F# Object Browser: checking '{projectId}' failed: {ex}")
 
@@ -219,7 +240,11 @@ type internal ProjectSymbolsCache
             | WorkspaceChangeKind.SolutionCleared, _
             | WorkspaceChangeKind.SolutionReloaded, _
             | WorkspaceChangeKind.SolutionRemoved, _ ->
-                outdated.UnionWith checking
+                outdated.UnionWith checking.Keys
+
+                for running in checking.Values do
+                    cancel running
+
                 symbols.Clear()
                 stale.Clear()
                 staleReferences.Clear()
@@ -250,6 +275,8 @@ type internal ProjectSymbolsCache
 
             // Only the first edit of a burst moves the counters; the rest ride the check already queued.
             | WorkspaceChangeKind.DocumentChanged, projectId
+            | WorkspaceChangeKind.DocumentReloaded, projectId
+            | WorkspaceChangeKind.DocumentInfoChanged, projectId
             | WorkspaceChangeKind.DocumentAdded, projectId
             | WorkspaceChangeKind.DocumentRemoved, projectId ->
                 let isNewEdit = stale.Add projectId
@@ -282,4 +309,10 @@ type internal ProjectSymbolsCache
             | _ -> ())
 
     interface IDisposable with
-        member _.Dispose() = checkThrottle.Dispose()
+        // The checks still release the throttle while they end, so it is not disposed; it holds no handle.
+        member _.Dispose() =
+            lock gate (fun () ->
+                isDisposed <- true
+
+                for running in checking.Values do
+                    cancel running)

@@ -19,7 +19,7 @@ module ObjectBrowserNavInfoTests =
     let private nodes (enumerate: IVsEnumNavInfoNodes) =
         let buffer = Array.zeroCreate<IVsNavInfoNode> 1
 
-        let rec next acc =
+        let next () =
             let mutable fetched = 0u
 
             if enumerate.Next(1u, buffer, &fetched) = VSConstants.S_OK && fetched = 1u then
@@ -27,11 +27,11 @@ module ObjectBrowserNavInfoTests =
                 let mutable listType = 0u
                 buffer[0].get_Name (&name) |> ignore
                 buffer[0].get_Type (&listType) |> ignore
-                next ((name, enum<_LIB_LISTTYPE> (int listType)) :: acc)
+                Some((name, enum<_LIB_LISTTYPE> (int listType)), ())
             else
-                List.rev acc
+                None
 
-        next []
+        List.unfold next ()
 
     let private canonicalNodes (navInfo: IVsNavInfo) =
         let mutable enumerate = null
@@ -103,12 +103,14 @@ module ObjectBrowserNavInfoTests =
     let ``Canonical nodes name a member as the other library does, presentation nodes as its row`` () =
         let navInfo =
             factory.Create(
-                "System.Runtime",
-                ValueNone,
-                ValueSome "System",
-                ValueSome "String",
-                ValueSome "IndexOf: string * int -> int",
-                ValueSome "IndexOf(string, int)"
+                { ObjectNavPath.OfLibrary "System.Runtime" with
+                    Namespace = ValueSome "System"
+                    Class = ValueSome "String"
+                    Member = ValueSome "IndexOf: string * int -> int"
+                    CanonicalClass = ValueSome "String"
+                    CanonicalMember = ValueSome "IndexOf(string, int)"
+                },
+                ValueNone
             )
 
         let memberOf (nodes: (string * _LIB_LISTTYPE) list) =
@@ -159,7 +161,7 @@ module ObjectBrowserNavInfoTests =
 
     [<Fact>]
     let ``Library guid round-trips`` () =
-        let navInfo = factory.Create("MyProject")
+        let navInfo = factory.Create(ObjectNavPath.OfLibrary "MyProject", ValueNone)
         let mutable guid = Guid.Empty
         navInfo.GetLibGuid(&guid) |> ignore
 
@@ -197,6 +199,30 @@ module ObjectBrowserNavInfoTests =
         enumerate.Next(4u, buffer, &fetched) |> ignore
 
         Assert.Equal(1u, fetched)
+
+    [<Theory>]
+    [<InlineData(99u)>]
+    [<InlineData(0x80000000u)>]
+    [<InlineData(0xFFFFFFFFu)>]
+    let ``Node enumerator stays among its nodes whatever count it is given`` (count: uint32) =
+        let navInfo =
+            factory.Create("MyProject", ValueNone, ValueSome "A", ValueSome "T", ValueSome "M")
+
+        let mutable enumerate = null
+        navInfo.EnumCanonicalNodes(&enumerate) |> ignore
+
+        let buffer = Array.zeroCreate<IVsNavInfoNode> 1
+        let mutable fetched = 0u
+        Assert.Equal(VSConstants.S_FALSE, enumerate.Next(count, buffer, &fetched))
+        Assert.Equal(1u, fetched)
+
+        enumerate.Skip 1u |> ignore
+        Assert.Equal<string list>([ "T"; "M" ], nodes enumerate |> List.map fst)
+
+        enumerate.Reset() |> ignore
+        enumerate.Skip 1u |> ignore
+        Assert.Equal(VSConstants.S_FALSE, enumerate.Skip count)
+        Assert.Empty(nodes enumerate)
 
     [<Fact>]
     let ``Node enumerator honours the COM Skip and Clone contracts`` () =

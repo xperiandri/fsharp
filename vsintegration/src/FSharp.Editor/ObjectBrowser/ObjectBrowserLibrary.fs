@@ -183,11 +183,11 @@ type internal FSharpObjectBrowserLibrary(workspace: VisualStudioWorkspace, libra
                 return! checker.ParseAndCheckProject(options, userOpName = nameof FSharpObjectBrowserLibrary)
         }
 
-    let computeSymbols (project: Project) =
+    let computeSymbols (project: Project) cancellationToken =
         backgroundTask {
             let checker = project.Solution.GetFSharpWorkspaceService().Checker
 
-            let! results = checkProject project checker |> CancellableTask.startWithoutCancellation
+            let! results = checkProject project checker |> CancellableTask.start cancellationToken
 
             return ObjectBrowserItems.projectSymbols results.AssemblySignature results.ProjectContext
         }

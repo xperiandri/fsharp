@@ -116,18 +116,6 @@ type internal ObjectItemData =
     | Type of entity: FSharpEntity * kind: ObjectTypeKind * instantiation: TypeInstantiation
     | Member of symbol: FSharpSymbol * kind: ObjectMemberKind * isInherited: bool
 
-/// Names a symbol as its own declaration does, whatever type arguments its row shows.
-[<NoComparison; NoEquality>]
-type internal ObjectNavPath =
-    {
-        Library: string
-        Namespace: string voption
-        Class: string voption
-        Member: string voption
-        /// The name of the member in the library that lists its assembly for C# and VB too.
-        CanonicalMember: string voption
-    }
-
 [<NoComparison; NoEquality>]
 type internal ObjectListItem =
     {

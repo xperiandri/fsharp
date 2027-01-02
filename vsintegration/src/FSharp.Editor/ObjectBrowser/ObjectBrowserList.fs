@@ -53,12 +53,19 @@ type internal FSharpObjectList
         produce: unit -> ImmutableArray<ObjectListItem>
     ) =
 
+    /// The reference that this list is below, however deep.
+    let sourceReference =
+        match parentItem, parentList with
+        | ValueSome item, _ when item.Data.IsReference -> parentItem
+        | _, ValueSome list -> list.SourceReference
+        | _ -> ValueNone
+
     /// An edit in a project does not change what the assemblies it references hold, so a list sourced from a
     /// reference node has a version of its own and is not re-walked on every keystroke.
     let sourceVersion () =
-        match parentItem with
-        | ValueSome item when item.Data.IsReference -> host.ReferencesVersion item.ProjectId
-        | _ -> host.UpdateCounter kind
+        match sourceReference with
+        | ValueSome item -> host.ReferencesVersion item.ProjectId
+        | ValueNone -> host.UpdateCounter kind
 
     let mutable watchedVersion = sourceVersion ()
 
@@ -242,9 +249,7 @@ type internal FSharpObjectList
                 else
                     ValueNone
 
-            ValueSome(
-                host.NavInfoFactory.Create(path.Library, referenceOwner, path.Namespace, path.Class, path.Member, path.CanonicalMember)
-            )
+            ValueSome(host.NavInfoFactory.Create(path, referenceOwner))
 
     /// The last name of the row's path, which a row with type arguments does not show.
     let nodeNameOf (item: ObjectListItem) =
@@ -274,9 +279,9 @@ type internal FSharpObjectList
         | ObjectListKind.Namespaces, ObjectItemData.Project ->
             ofProject (fun symbols -> ObjectBrowserItems.namespaceItems item.ProjectId library symbols.Types)
 
-        | ObjectListKind.Namespaces, ObjectItemData.Reference(name, _, _) ->
+        | ObjectListKind.Namespaces, ObjectItemData.Reference(name, path, _) ->
             ofProject (fun symbols ->
-                match ObjectBrowserItems.tryFindReferencedAssembly symbols name with
+                match ObjectBrowserItems.tryFindReferencedAssembly symbols name path with
                 | ValueSome assembly ->
                     ObjectBrowserItems.typesOfAssembly symbols.IsListed assembly
                     |> ObjectBrowserItems.namespaceItems item.ProjectId library
@@ -285,9 +290,9 @@ type internal FSharpObjectList
         | ObjectListKind.Types, ObjectItemData.Project ->
             ofProject (fun symbols -> ObjectBrowserItems.globalTypeItems item.ProjectId library symbols.Types)
 
-        | ObjectListKind.Types, ObjectItemData.Reference(name, _, _) ->
+        | ObjectListKind.Types, ObjectItemData.Reference(name, path, _) ->
             ofProject (fun symbols ->
-                match ObjectBrowserItems.tryFindReferencedAssembly symbols name with
+                match ObjectBrowserItems.tryFindReferencedAssembly symbols name path with
                 | ValueSome assembly ->
                     ObjectBrowserItems.typesOfAssembly symbols.IsListed assembly
                     |> ObjectBrowserItems.globalTypeItems item.ProjectId library
@@ -321,6 +326,8 @@ type internal FSharpObjectList
     member _.Kind = kind
 
     member _.ShownProjectOf(item: ObjectListItem) : string = shownProjectOf item
+
+    member _.SourceReference: ObjectListItem voption = sourceReference
 
     interface IVsCoTaskMemFreeMyStrings
 
@@ -571,7 +578,11 @@ type internal FSharpObjectList
                     let isWanted (item: ObjectListItem) =
                         isWantedName (nodeNameOf item)
                         || (match item.NavPath with
-                            | ValueSome { CanonicalMember = ValueSome name } -> isWantedName name
+                            | ValueSome { CanonicalMember = ValueSome name }
+                            | ValueSome {
+                                            Member = ValueNone
+                                            CanonicalClass = ValueSome name
+                                        } -> isWantedName name
                             | _ -> false)
 
                     match items |> Seq.tryFindIndexV isWanted with

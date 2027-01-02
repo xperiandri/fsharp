@@ -44,7 +44,7 @@ module ProjectSymbolsCacheTests =
         }
 
     [<Sealed>]
-    type private RunningCheck(project: Project, completion: TaskCompletionSource<ProjectSymbols>) =
+    type private RunningCheck(project: Project, cancellationToken: CancellationToken, completion: TaskCompletionSource<ProjectSymbols>) =
         member _.Project = project
 
         member _.Text =
@@ -52,6 +52,13 @@ module ProjectSymbolsCacheTests =
 
         member _.End symbols = completion.SetResult symbols
         member _.Fail() = completion.SetCanceled()
+
+        member _.EndWhenCancelled() =
+            cancellationToken.Register(Action completion.SetCanceled) |> ignore
+
+        member this.WhenCancelled() : Task =
+            this.EndWhenCancelled()
+            completion.Task.ContinueWith(fun (_: Task) -> ())
 
     [<Sealed>]
     type private Scenario() =
@@ -66,9 +73,9 @@ module ProjectSymbolsCacheTests =
         let checks = new BlockingCollection<RunningCheck>()
         let waits = new BlockingCollection<TaskCompletionSource<unit>>()
 
-        let check project =
+        let check project cancellationToken =
             let completion = TaskCompletionSource<ProjectSymbols>()
-            checks.Add(RunningCheck(project, completion))
+            checks.Add(RunningCheck(project, cancellationToken, completion))
             completion.Task
 
         let waitBeforeRecheck () =
@@ -84,6 +91,10 @@ module ProjectSymbolsCacheTests =
             cache.UpdateCounter ObjectListKind.Projects, cache.UpdateCounter ObjectListKind.Types
 
         member _.NextCheck() = take checks
+
+        member _.HasCheckWithin(time: TimeSpan) =
+            SpinWait.SpinUntil((fun () -> checks.Count > 0), time)
+
         member _.EndWait() = (take waits).SetResult()
 
         member private _.Change(kind, edit: Solution -> Solution, changedProject, changedDocument) =
@@ -194,12 +205,54 @@ module ProjectSymbolsCacheTests =
 
         Assert.False(SpinWait.SpinUntil((fun () -> scenario.Cache.Contains projectId), TimeSpan.FromMilliseconds 200.))
 
+    [<Theory>]
+    [<InlineData(WorkspaceChangeKind.SolutionCleared)>]
+    [<InlineData(WorkspaceChangeKind.SolutionChanged)>]
+    [<InlineData(WorkspaceChangeKind.ProjectRemoved)>]
+    let ``Checks of projects that are gone make room for the next ones`` (kind: WorkspaceChangeKind) =
+        let scenario = Scenario()
+        let removed = [ projectId; libraryId ]
+
+        // As many as run at the same time.
+        for id in removed do
+            Assert.True((scenario.Cache.TryGet id).IsNone)
+            scenario.NextCheck().EndWhenCancelled()
+
+        let opened = ProjectId.CreateNewId()
+
+        scenario.Change(WorkspaceChangeKind.SolutionChanged, _.AddProject(RoslynTestHelpers.CreateProjectInfo opened "Opened.fsproj" []))
+
+        Assert.True((scenario.Cache.TryGet opened).IsNone)
+
+        if kind = WorkspaceChangeKind.ProjectRemoved then
+            scenario.Change(kind, _.RemoveProject(projectId))
+        else
+            scenario.Change(kind, (fun solution -> removed |> List.fold (fun solution id -> solution.RemoveProject id) solution))
+
+        let check = scenario.NextCheck()
+        Assert.Equal(opened, check.Project.Id)
+
     [<Fact>]
-    let ``A queued check reads the text of the last edit before it starts`` () =
+    let ``Nothing is checked after the cache is disposed`` () =
+        let scenario = Scenario()
+        Assert.True((scenario.Cache.TryGet projectId).IsNone)
+        let ended = scenario.NextCheck().WhenCancelled()
+
+        (scenario.Cache :> IDisposable).Dispose()
+        Assert.True(ended.Wait(TimeSpan.FromSeconds 30.))
+
+        Assert.True((scenario.Cache.TryGet libraryId).IsNone)
+        Assert.False(scenario.HasCheckWithin(TimeSpan.FromMilliseconds 200.))
+
+    [<Theory>]
+    [<InlineData(WorkspaceChangeKind.DocumentChanged)>]
+    [<InlineData(WorkspaceChangeKind.DocumentReloaded)>]
+    [<InlineData(WorkspaceChangeKind.DocumentInfoChanged)>]
+    let ``A queued check reads the text of the last edit before it starts`` (kind: WorkspaceChangeKind) =
         let scenario = Scenario()
         let first = scenario.Check()
 
-        scenario.Edit "2"
+        scenario.Change(kind, _.WithDocumentText(document.Id, SourceText.From "2"))
         assertHolds first scenario.Cache
         scenario.Edit "3"
         scenario.EndWait()
@@ -256,6 +309,10 @@ module ProjectSymbolsCacheTests =
     let private libraryChanges: (string * (Scenario -> unit)) list =
         [
             "document", _.EditLibrary("2")
+            "reloaded document",
+            _.ChangeLibrary(WorkspaceChangeKind.DocumentReloaded, _.WithDocumentText(libraryDocument.Id, SourceText.From "2"))
+            "renamed document",
+            _.ChangeLibrary(WorkspaceChangeKind.DocumentInfoChanged, _.WithDocumentFilePath(libraryDocument.Id, "New.fs"))
             "project", _.ChangeLibrary(WorkspaceChangeKind.ProjectChanged, _.WithProjectAssemblyName(libraryId, "Renamed"))
             "solution", _.ChangeLibrary(WorkspaceChangeKind.SolutionChanged, _.WithProjectAssemblyName(libraryId, "Renamed"))
             "removed project", _.ChangeLibrary(WorkspaceChangeKind.ProjectRemoved, _.RemoveProject(libraryId))
@@ -264,9 +321,12 @@ module ProjectSymbolsCacheTests =
 
     [<Theory>]
     [<InlineData("document")>]
+    [<InlineData("reloaded document")>]
+    [<InlineData("renamed document")>]
     [<InlineData("project")>]
     [<InlineData("solution")>]
     [<InlineData("removed project")>]
+    [<InlineData("solution without the project")>]
     let ``What a project declares is checked again in the projects that see it`` (change: string) =
         let scenario = Scenario()
         let first = scenario.Check()
