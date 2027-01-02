@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Without this feature, the C# compiler emits state machines. -->
+    <Features>$(Features);runtime-async=on</Features>
+  </PropertyGroup>
+
+</Project>

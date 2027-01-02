@@ -1,0 +1,9 @@
+<Project>
+
+  <!-- This file does not import the settings of the repository: the benchmarks need only an SDK of .NET 11. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImportDirectoryPackagesProps>false</ImportDirectoryPackagesProps>
+  </PropertyGroup>
+
+</Project>

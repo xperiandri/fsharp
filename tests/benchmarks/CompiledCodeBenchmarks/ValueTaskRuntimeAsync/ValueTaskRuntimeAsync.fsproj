@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Runtime async needs the preview language version. -->
+    <LangVersion>preview</LangVersion>
+    <!-- FS3511: a `task { }` of FSharp.Core is not compiled as a state machine. -->
+    <WarnOn>$(WarnOn);3511</WarnOn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="RuntimeBuilders.fs" />
+    <Compile Include="Scenarios.fs" />
+    <Compile Include="Benchmarks.fs" />
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The stable versions of BenchmarkDotNet do not run on .NET 11. -->
+    <PackageReference Include="BenchmarkDotNet" Version="0.16.0-preview.2" />
+    <ProjectReference Include="CS\ValueTaskRuntimeAsyncCSharp.csproj" />
+  </ItemGroup>
+
+</Project>
