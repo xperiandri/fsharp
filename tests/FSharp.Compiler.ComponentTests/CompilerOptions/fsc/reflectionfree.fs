@@ -146,6 +146,34 @@ let main _ =
     |> withStdOutContains "custom-record"
 
 [<Fact>]
+let ``A ToString override in a type extension is kept, not duplicated by the generated one`` () =
+    FSharp """
+module Test
+type MyDU = | A of int
+type MyRecord = { X: int }
+let render (record: MyRecord) = record.ToString()
+
+type MyDU with
+    override _.ToString() = "custom-du"
+
+type MyRecord with
+    override _.ToString() = "custom-record"
+
+[<EntryPoint>]
+let main _ =
+    A 1 |> string |> System.Console.WriteLine
+    render { X = 1 } |> System.Console.WriteLine
+    0
+    """
+    |> asExe
+    |> withOptions [ "--reflectionfree" ]
+    |> withNoWarn 60
+    |> compileExeAndRun
+    |> shouldSucceed
+    |> withStdOutContains "custom-du"
+    |> withStdOutContains "custom-record"
+
+[<Fact>]
 let ``Union field shapes: multiple fields versus a single tuple field`` () =
     FSharp """
 module Test

@@ -3251,6 +3251,13 @@ let compileSequenceExpressions = true // try (System.Environment.GetEnvironmentV
 /// Determines if any code at all will be emitted for a binding
 let BindingEmitsNoCode g (b: Binding) = IsFSharpValCompiledAsMethod g b.Var
 
+/// The type-augmentation phase generates ToString under --reflectionfree before it can see an override in a later type extension.
+let IsGeneratedToStringWithOverride (g: TcGlobals, v: Val) =
+    v.IsCompilerGenerated
+    && v.IsMember
+    && v.LogicalName = "ToString"
+    && v.MemberApparentEntity.Deref.HasMember g "ToString" []
+
 /// Determines what debug point should be emitted when generating the r.h.s of a binding.
 /// For example, if the r.h.s is a lambda then no debug point is emitted.
 ///
@@ -9625,6 +9632,8 @@ and GenBindingAfterDebugPoint cenv cgbuf eenv bind isStateVar startMarkOpt =
     | Null ->
         GenExpr cenv cgbuf eenv rhsExpr discard
         CommitStartScope cgbuf startMarkOpt
+
+    | _ when IsGeneratedToStringWithOverride(g, vspec) -> CommitStartScope cgbuf startMarkOpt
 
     // The initialization code for static 'let' and 'do' bindings gets compiled into the initialization .cctor for the whole file
     | _ when vspec.IsClassConstructor && isNil vspec.DeclaringEntity.Typars && not isStateVar ->
