@@ -1918,6 +1918,53 @@ let main _ =
                   "taskUnit", true; "taskValue", true; "valueTaskUnit", true; "valueTaskValue", true ],
                 List.sort invokeMethods))
 
+    [<InlineData(false)>]
+    [<InlineData(true)>]
+    [<Theory>]
+    let ``runtime async delegate calls do not allocate when they complete synchronously`` (optimize: bool) =
+        FSharp """
+module RuntimeAsyncDelegateAllocationTest
+
+open System
+open System.Threading.Tasks
+open Microsoft.FSharp.Core.CompilerServices.StateMachineHelpers
+
+let iterations = 10_000
+
+// The ValueTask<int> of a completed call holds the result itself, so a call has nothing to allocate.
+let bytesPerCall (f: Func<int, ValueTask<int>>) =
+    for i in 1..iterations do
+        f.Invoke(i).Result |> ignore
+
+    let before = GC.GetAllocatedBytesForCurrentThread()
+
+    for i in 1..iterations do
+        f.Invoke(i).Result |> ignore
+
+    float (GC.GetAllocatedBytesForCurrentThread() - before) / float iterations
+
+let noCapture () = Func<int, ValueTask<int>>(fun x -> __runtimeAsyncReturnValueTask (x + 1))
+let capture (offset: int) = Func<int, ValueTask<int>>(fun x -> __runtimeAsyncReturnValueTask (x + offset))
+
+[<EntryPoint>]
+let main args =
+    let mutable failed = 0
+
+    for name, f in [ "a delegate without captures", noCapture (); "a delegate with a capture", capture args.Length ] do
+        let bytes = bytesPerCall f
+
+        if bytes > 1.0 then
+            eprintfn "%s allocates %.1f bytes per call" name bytes
+            failed <- failed + 1
+
+    failed
+"""
+        |> withLangVersionPreview
+        |> withFSharpCoreShippedNet
+        |> withOptimization optimize
+        |> compileExeAndRun
+        |> shouldSucceed
+
     [<Theory>]
     [<InlineData(406, "let f () = { new IByref with member _.M x = __runtimeAsyncReturn (x + 1) }")>]
     [<InlineData(3919, "let f () = { new IByref with member _.M x = __runtimeAsyncReturn (AsyncHelpers.Await(Task.Delay 1); x) }")>]
