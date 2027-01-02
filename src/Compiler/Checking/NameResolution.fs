@@ -5876,40 +5876,45 @@ let rec GetCompletionForItem (ncenv: NameResolver) (nenv: NameResolutionEnv) m a
 
         |  [] ->
 
-           // Include all the entries in the eUnqualifiedItems table.
-           for uitem in nenv.eUnqualifiedItems.Values do
-               match uitem with
-               | Item.UnqualifiedType _ -> ()
-               | _ when not (ItemIsUnseen ad g ncenv.amap m UnseenItems.None uitem) ->
+           // The keys come from the symbol. The source can have a different name: an attribute without its suffix, or an operator.
+           let name = item.DisplayNameCore
+
+           let keys =
+               match item with
+               | ValUse vref -> List.distinct [ name; vref.LogicalName; vref.DisplayName ]
+               | _ -> [ name ]
+
+           for key in keys do
+               match nenv.eUnqualifiedItems.TryGetValue key with
+               | true, Item.UnqualifiedType _ -> ()
+               | true, uitem when not (ItemIsUnseen ad g ncenv.amap m UnseenItems.None uitem) ->
                    yield uitem
                | _ -> ()
 
-           match item with
-           | Item.ModuleOrNamespaces _ ->
+           let tycon =
+               match item with
+               | EntityUse tcref ->
+                   match nenv.TyconsByDemangledNameAndArity(OpenQualified).TryGetValue(DecodeGenericTypeName tcref.LogicalName) with
+                   | true, tcref when not (IsTyconUnseen ad g ncenv.amap m UnseenItems.None tcref) -> ValueSome tcref
+                   | _ -> ValueNone
+               | _ -> ValueNone
+
+           match item, tycon with
+           | Item.ModuleOrNamespaces _, _ when nenv.ModulesAndNamespaces(OpenQualified).ContainsKey name ->
                yield! GetVisibleNamespacesAndModulesAtPoint ncenv nenv OpenQualified m ad UnseenItems.None |> List.map ItemForModuleOrNamespaceRef
 
-           | Item.Types _ ->
-               for tcref in nenv.TyconsByDemangledNameAndArity(OpenQualified).Values do
-                   if not tcref.IsFSharpException
-                      && not (tcref.LogicalName.Contains ",")
-                      && not (IsTyconUnseen ad g ncenv.amap m UnseenItems.None tcref)
-                   then yield ItemOfTyconRef ncenv m tcref
+           | Item.Types _, ValueSome tcref when not tcref.IsFSharpException && not (tcref.LogicalName.Contains ",") ->
+               yield ItemOfTyconRef ncenv m tcref
 
-           | Item.ActivePatternCase _ ->
-               for pitem in NameMap.range nenv.ePatItems do
-                   match pitem with
-                   | Item.ActivePatternCase _ ->
-                       yield pitem
-                   | _ -> ()
+           | Item.ActivePatternCase _, _ ->
+               match nenv.ePatItems.TryGetValue name with
+               | true, (Item.ActivePatternCase _ as pitem) -> yield pitem
+               | _ -> ()
 
-           | Item.DelegateCtor _
-           | Item.CtorGroup _
-           | Item.UnqualifiedType _ ->
-               for tcref in nenv.TyconsByDemangledNameAndArity(OpenQualified).Values do
-                   if not (IsTyconUnseen ad g ncenv.amap m UnseenItems.None tcref) then
-                       match InfosForTyconConstructors ncenv m ad tcref with
-                       | Some info -> yield info
-                       | _ -> ()
+           | (Item.DelegateCtor _ | Item.CtorGroup _ | Item.UnqualifiedType _), ValueSome tcref ->
+               match InfosForTyconConstructors ncenv m ad tcref with
+               | Some info -> yield info
+               | _ -> ()
            | _ -> ()
 
         | id :: rest ->
