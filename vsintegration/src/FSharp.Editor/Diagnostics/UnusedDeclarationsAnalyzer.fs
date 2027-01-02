@@ -29,19 +29,18 @@ type internal UnusedDeclarationsAnalyzer [<ImportingConstructor>] () =
 
                     do Trace.TraceInformation("{0:n3} (start) UnusedDeclarationsAnalyzer", DateTime.Now.TimeOfDay.TotalSeconds)
 
-                    let! _, checkResults = document.GetFSharpParseAndCheckResultsAsync(nameof (UnusedDeclarationsAnalyzer))
+                    let! unusedRanges =
+                        document
+                        |> FileAnalysis.get
+                            _.UnusedDeclarations
+                            (FileAnalysis.getUnusedDeclarations document)
+                            (nameof UnusedDeclarationsAnalyzer)
 
-                    let! unusedRanges = UnusedDeclarations.getUnusedDeclarations (checkResults, (isScriptFile document.FilePath))
+                    let! sourceText = document.GetTextAsync()
 
-                    if checkResults.HasErrors then
-                        return ImmutableArray.Empty
-                    else
-                        let! sourceText = document.GetTextAsync()
-
-                        return
-                            unusedRanges
-                            |> Seq.map (fun m ->
-                                Diagnostic.Create(descriptor, RoslynHelpers.RangeToLocation(m, sourceText, document.FilePath)))
-                            |> Seq.toImmutableArray
+                    return
+                        unusedRanges
+                        |> Seq.map (fun m -> Diagnostic.Create(descriptor, RoslynHelpers.RangeToLocation(m, sourceText, document.FilePath)))
+                        |> Seq.toImmutableArray
                 }
                 |> CancellableTask.start cancellationToken

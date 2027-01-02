@@ -27,15 +27,13 @@ type internal UnusedOpensDiagnosticAnalyzer [<ImportingConstructor>] () =
                 let! ct = CancellableTask.getCancellationToken ()
                 let! sourceText = document.GetTextAsync ct
 
-                let! _, checkResults = document.GetFSharpParseAndCheckResultsAsync(nameof UnusedOpensDiagnosticAnalyzer)
+                let! unusedOpens =
+                    document
+                    |> FileAnalysis.get _.UnusedOpens (FileAnalysis.getUnusedOpens sourceText) (nameof UnusedOpensDiagnosticAnalyzer)
 
-                if checkResults.HasErrors then
-                    return ValueNone
-                else
-                    let! unusedOpens =
-                        UnusedOpens.getUnusedOpens (checkResults, (fun lineNumber -> sourceText.Lines[Line.toZ lineNumber].ToString()))
-
-                    return (ValueSome unusedOpens)
+                match unusedOpens with
+                | [] -> return ValueNone
+                | _ -> return ValueSome unusedOpens
         }
 
     interface IFSharpUnusedOpensDiagnosticAnalyzer with

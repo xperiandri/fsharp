@@ -308,6 +308,9 @@ module EditorOptionsExtensions =
         member this.IsFSharpCodeFixesSuggestNamesForErrorsEnabled =
             this.EditorOptions.CodeFixes.SuggestNamesForErrors
 
+        member this.IsFSharpFullSolutionAnalysisEnabled =
+            this.EditorOptions.Advanced.SolutionBackgroundAnalysis
+
         member this.IsFSharpBlockStructureEnabled =
             this.EditorOptions.Advanced.IsBlockStructureEnabled
 

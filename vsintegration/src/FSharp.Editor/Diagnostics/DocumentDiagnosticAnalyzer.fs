@@ -146,6 +146,13 @@ type internal FSharpDocumentDiagnosticAnalyzer [<ImportingConstructor>] () =
 
                     errors.ExceptWith(parseResults.Diagnostics)
 
+                    // Only full solution analysis needs this, and the errors of an open file must not wait for it.
+                    if
+                        document.Project.IsFSharpFullSolutionAnalysisEnabled
+                        && not (document.Project.Solution.Workspace.IsDocumentOpen document.Id)
+                    then
+                        do! FileAnalysis.add document sourceText textVersion projectVersion checkResults
+
                 let! unnecessaryParentheses =
                     match diagnosticType with
                     | DiagnosticsType.Syntax when isRemoveParensEnabled -> UnnecessaryParenthesesDiagnosticAnalyzer.GetDiagnostics document

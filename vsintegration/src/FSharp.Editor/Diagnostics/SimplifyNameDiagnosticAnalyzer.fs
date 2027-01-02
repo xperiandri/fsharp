@@ -56,17 +56,14 @@ type internal SimplifyNameDiagnosticAnalyzer [<ImportingConstructor>] () =
                     | _ ->
                         let! sourceText = document.GetTextAsync()
 
-                        let! _, checkResults =
-                            document.GetFSharpParseAndCheckResultsAsync(nameof (SimplifyNameDiagnosticAnalyzer))
+                        let! result =
+                            document
+                            |> FileAnalysis.get
+                                _.SimplifiableNames
+                                (FileAnalysis.getSimplifiableNames sourceText)
+                                (nameof SimplifyNameDiagnosticAnalyzer)
                             |> CancellableTask.start cancellationToken
                             |> Async.AwaitTask
-                            |> liftAsync
-
-                        let! result =
-                            SimplifyNames.getSimplifiableNames (
-                                checkResults,
-                                fun lineNumber -> sourceText.Lines.[Line.toZ lineNumber].ToString()
-                            )
                             |> liftAsync
 
                         let mutable diag = ResizeArray()
