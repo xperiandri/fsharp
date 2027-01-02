@@ -5,11 +5,13 @@ namespace FSharp.Editor.Tests
 open System
 open System.Collections.Immutable
 open System.IO
+open System.Text.RegularExpressions
 
 open Xunit
 
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
+open Microsoft.CodeAnalysis.VisualBasic
 open Microsoft.VisualStudio
 open Microsoft.VisualStudio.Shell.Interop
 open Microsoft.VisualStudio.FSharp.Editor
@@ -35,11 +37,14 @@ module ObjectBrowserListTests =
         member val ReferencesVersion = 0u with get, set
         member val Symbols = symbols with get, set
         member val ProjectName = "TestProject" with get, set
+        member val Language = OtherLanguage.CSharp with get, set
         abstract OnSearch: ObjectSearch -> unit
         default _.OnSearch _ = ()
 
         interface IObjectBrowserHost with
-            member _.NavInfoFactory = FSharpNavInfoFactory(Guid.NewGuid())
+            member this.NavInfoFactory =
+                FSharpNavInfoFactory(Guid.NewGuid(), fun _ -> this.Language)
+
             member _.CommandTarget = null
 
             member this.UpdateCounter kind =
@@ -439,6 +444,8 @@ module ObjectBrowserListTests =
             row.DisplayText, enum<_LIBCAT_PHYSICALCONTAINERTYPE> (int field) = _LIBCAT_PHYSICALCONTAINERTYPE.LCPT_GLOBAL)
         |> Seq.toArray
 
+    let private languages = [| OtherLanguage.CSharp; OtherLanguage.VisualBasic |]
+
     let private coreLibraryName = Path.GetFileNameWithoutExtension coreLibraryPath
     let private fsharpCorePath = typeof<list<int>>.Assembly.Location
 
@@ -453,6 +460,35 @@ module ObjectBrowserListTests =
             [| "FSharp.Core", false; coreLibraryName, givesWay |],
             rowsBeside ObjectBrowserItems.readAssemblyFile otherLanguage shared shared
         )
+
+    [<Fact>]
+    let ``The languages of a reference are those of the other projects that list it`` () =
+        let projectOf language paths =
+            ProjectInfo.Create(
+                ProjectId.CreateNewId(),
+                VersionStamp.Default,
+                language,
+                language,
+                language,
+                metadataReferences =
+                    (paths
+                     |> Seq.map (fun (path: string) -> MetadataReference.CreateFromFile path :> MetadataReference))
+            )
+
+        let languagesOf path projects =
+            let solution =
+                RoslynTestHelpers.CreateSolution [ projectOf LanguageNames.FSharp [ path ]; yield! projects ]
+
+            ObjectBrowserItems.languagesOfReference ObjectBrowserItems.readAssemblyFile solution path
+
+        let csharp = projectOf LanguageNames.CSharp [ coreLibraryPath; fsharpCorePath ]
+        let visualBasic = projectOf LanguageNames.VisualBasic [ coreLibraryPath ]
+
+        Assert.Equal<OtherLanguage[]>([||], languagesOf coreLibraryPath [])
+        Assert.Equal<OtherLanguage[]>([| OtherLanguage.CSharp |], languagesOf coreLibraryPath [ csharp ])
+        Assert.Equal<OtherLanguage[]>([| OtherLanguage.VisualBasic |], languagesOf coreLibraryPath [ visualBasic ])
+        Assert.Equal<OtherLanguage[]>(languages, languagesOf coreLibraryPath [ visualBasic; csharp ])
+        Assert.Equal<OtherLanguage[]>([||], languagesOf fsharpCorePath [ csharp ])
 
     [<Fact>]
     let ``An assembly gives way only to one the other language lists`` () =
@@ -1276,8 +1312,9 @@ type IntBox() =
 
         Assert.Equal<string[]>([| "Put: 'Content -> unit"; "Put: int -> unit" |], rows)
 
-    /// What the C# library shows for the members of a type: the format of Roslyn's `CSharpLibraryService`.
-    let private csharpMemberFormat =
+    /// What the libraries of C# and VB show for the members of a type: the formats of Roslyn's
+    /// `CSharpLibraryService` and `VisualBasicLibraryService`.
+    let private memberFormat language =
         SymbolDisplayFormat(
             typeQualificationStyle = SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
             genericsOptions =
@@ -1285,10 +1322,25 @@ type IntBox() =
                  ||| SymbolDisplayGenericsOptions.IncludeVariance),
             memberOptions =
                 (SymbolDisplayMemberOptions.IncludeExplicitInterface
-                 ||| SymbolDisplayMemberOptions.IncludeParameters),
+                 ||| SymbolDisplayMemberOptions.IncludeParameters
+                 ||| match language with
+                     | OtherLanguage.CSharp -> SymbolDisplayMemberOptions.None
+                     | OtherLanguage.VisualBasic -> SymbolDisplayMemberOptions.IncludeType),
             parameterOptions = SymbolDisplayParameterOptions.IncludeType,
             miscellaneousOptions = SymbolDisplayMiscellaneousOptions.UseSpecialTypes
         )
+
+    /// FCS does not report the names of tuple items.
+    let private withoutTupleItemNames language (name: string) =
+        match language with
+        | OtherLanguage.CSharp -> name.Replace("(TKey Key, TValue Value)", "(TKey, TValue)")
+        | OtherLanguage.VisualBasic -> Regex.Replace(name, @"(?<=[(, ])\w+ As ", "")
+
+    /// Symbols print themselves in the language of their compilation.
+    let private compilationOf references language : Compilation =
+        match language with
+        | OtherLanguage.CSharp -> CSharpCompilation.Create("Names", references = references)
+        | OtherLanguage.VisualBasic -> VisualBasicCompilation.Create("Names", references = references)
 
     [<Theory>]
     [<InlineData("System.String")>]
@@ -1307,6 +1359,9 @@ type IntBox() =
     [<InlineData("System.Runtime.CompilerServices.Unsafe")>]
     [<InlineData("System.Threading.Tasks.Task`1")>]
     [<InlineData("System.Numerics.BigInteger")>]
+    [<InlineData("System.Numerics.IEqualityOperators`3")>]
+    [<InlineData("System.TupleExtensions")>]
+    [<InlineData("System.IntPtr")>]
     [<InlineData("System.Linq.Enumerable")>]
     [<InlineData("System.Xml.XmlUrlResolver")>]
     [<InlineData("System.Func`2")>]
@@ -1314,7 +1369,7 @@ type IntBox() =
     [<InlineData("System.Collections.Generic.IEnumerable`1")>]
     [<InlineData("System.Collections.Generic.IComparer`1")>]
     [<InlineData("System.Collections.Generic.IReadOnlyDictionary`2")>]
-    let ``Canonical nodes name the members of a shared assembly as its C# row does`` (typeName: string) =
+    let ``Canonical nodes name the members of a shared assembly as its C# and VB rows do`` (typeName: string) =
         let symbols = shapes.Value
 
         let entity =
@@ -1322,38 +1377,41 @@ type IntBox() =
             |> Seq.collect (ObjectBrowserItems.typesOfAssembly symbols.IsListed)
             |> Seq.find (fun entity -> entity.TryFullName = Some typeName)
 
-        let compilation =
-            CSharpCompilation.Create(
-                "Names",
-                references =
-                    (symbols.ReferencedAssemblies
-                     |> Seq.choose _.FileName
-                     |> Seq.map (fun path -> MetadataReference.CreateFromFile path :> MetadataReference))
-            )
-
-        let metadataName = typeName.Replace(".KeyCollection", "+KeyCollection")
-
-        let csharpNames =
-            compilation.GetTypeByMetadataName(metadataName).GetMembers()
-            // FCS does not report the names of tuple items.
-            |> Seq.map _.ToDisplayString(csharpMemberFormat).Replace("(TKey Key, TValue Value)", "(TKey, TValue)")
+        let references =
+            symbols.ReferencedAssemblies
+            |> Seq.choose _.FileName
+            |> Seq.map (fun path -> MetadataReference.CreateFromFile path :> MetadataReference)
             |> Seq.toArray
 
-        let unknown =
+        let rows =
             entity
             |> ObjectBrowserItems.memberItems projectId "Core" symbols.IsListed []
             |> Seq.filter (fun row ->
                 match row.Data with
                 | ObjectItemData.Member(isInherited = isInherited) -> not isInherited
                 | _ -> false)
-            |> Seq.chooseV (fun row -> row.NavPath |> ValueOption.bind _.CanonicalMember)
-            |> Seq.filter (fun name -> not (Array.contains name csharpNames))
             |> Seq.toArray
 
-        Assert.Equal<string[]>([||], unknown)
+        let metadataName = typeName.Replace(".KeyCollection", "+KeyCollection")
+
+        let unknown =
+            [|
+                for language in languages do
+                    let names =
+                        (compilationOf references language).GetTypeByMetadataName(metadataName).GetMembers()
+                        |> Seq.map (_.ToDisplayString(memberFormat language) >> withoutTupleItemNames language)
+                        |> Seq.toArray
+
+                    for row in rows do
+                        match row.NavPath |> ValueOption.bind (fun path -> path.CanonicalMember language) with
+                        | ValueSome name when Array.contains name names -> ()
+                        | name -> language, name
+            |]
+
+        Assert.Equal<(OtherLanguage * string voption)[]>([||], unknown)
 
     [<Fact>]
-    let ``Canonical nodes name the types of a shared assembly as their C# rows do`` () =
+    let ``Canonical nodes name the types of a shared assembly as their C# and VB rows do`` () =
         let typeFormat =
             SymbolDisplayFormat(
                 typeQualificationStyle = SymbolDisplayTypeQualificationStyle.NameAndContainingTypes,
@@ -1375,34 +1433,39 @@ type IntBox() =
 
         let reference = MetadataReference.CreateFromFile path
 
-        let coreLibrary =
-            CSharpCompilation.Create("Names", references = [ reference ]).GetAssemblyOrModuleSymbol reference :?> IAssemblySymbol
-
         let rows = types |> ObjectBrowserItems.typeItems projectId "Core"
+        let host = ScriptedHost ValueNone
 
         let list =
-            FSharpObjectList(ObjectListKind.Types, 0u, ScriptedHost ValueNone, ValueNone, ValueNone, (fun () -> rows))
-            :> IVsSimpleObjectList2
+            FSharpObjectList(ObjectListKind.Types, 0u, host, ValueNone, ValueNone, (fun () -> rows)) :> IVsSimpleObjectList2
 
         let names =
             [|
-                for index in 0 .. rows.Length - 1 do
-                    match rows[index].Data with
-                    | ObjectItemData.Type(entity = entity) ->
-                        let csharpType = coreLibrary.GetTypeByMetadataName entity.BasicQualifiedName.Value
-                        let mutable canonical = null
-                        (navInfoOf list (uint32 index)).EnumCanonicalNodes(&canonical) |> ignore
+                for language in languages do
+                    host.Language <- language
 
-                        $"Core.%s{csharpType.ContainingNamespace.ToDisplayString()}.%s{csharpType.ToDisplayString typeFormat}",
-                        namesOf canonical |> String.concat "."
-                    | _ -> ()
+                    let coreLibrary =
+                        (compilationOf [| reference |] language).GetAssemblyOrModuleSymbol reference :?> IAssemblySymbol
+
+                    for index in 0 .. rows.Length - 1 do
+                        match rows[index].Data with
+                        | ObjectItemData.Type(entity = entity) ->
+                            let symbol = coreLibrary.GetTypeByMetadataName entity.BasicQualifiedName.Value
+                            let mutable canonical = null
+                            (navInfoOf list (uint32 index)).EnumCanonicalNodes(&canonical) |> ignore
+
+                            $"Core.%s{symbol.ContainingNamespace.ToDisplayString()}.%s{symbol.ToDisplayString typeFormat}",
+                            namesOf canonical |> String.concat "."
+                        | _ -> ()
             |]
 
-        Assert.Contains(("Core.System.Collections.Generic.IEnumerable<out T>", "Core.System.Collections.Generic.IEnumerable<out T>"), names)
+        let expectedNames = names |> Array.map fst
+        Assert.Contains("Core.System.Collections.Generic.IEnumerable<out T>", expectedNames)
+        Assert.Contains("Core.System.Collections.Generic.IEnumerable(Of Out T)", expectedNames)
         Assert.Empty(names |> Array.filter (fun (expected, actual) -> expected <> actual))
 
     [<Fact>]
-    let ``A member of a shared assembly is found by the name its C# row has`` () =
+    let ``A member of a shared assembly is found by the name its C# or VB row has`` () =
         let symbols = shapes.Value
 
         let text =
@@ -1420,6 +1483,7 @@ type IntBox() =
 
         let index = indexOf members "IndexOf(string, int)"
         Assert.Equal("IndexOf: string * int -> int", textOf members index)
+        Assert.Equal(index, indexOf members "IndexOf(String, Integer) As Integer")
         Assert.Equal(index, indexOf members "IndexOf: string * int -> int")
 
         let mutable canonical = null

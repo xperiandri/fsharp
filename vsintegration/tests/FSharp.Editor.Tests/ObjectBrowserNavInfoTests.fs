@@ -14,7 +14,7 @@ module ObjectBrowserNavInfoTests =
 
     let private libraryId = Guid "{56BF9F1D-EE02-46C7-9A6A-7C66674863E9}"
 
-    let private factory = FSharpNavInfoFactory libraryId
+    let private factory = FSharpNavInfoFactory(libraryId, fun _ -> OtherLanguage.CSharp)
 
     let private nodes (enumerate: IVsEnumNavInfoNodes) =
         let buffer = Array.zeroCreate<IVsNavInfoNode> 1
@@ -100,18 +100,29 @@ module ObjectBrowserNavInfoTests =
         Assert.Equal<string list>([ "FSharp.Core.dll"; "Microsoft.FSharp.Core"; "Operators" ], objectBrowserNodes navInfo |> List.map fst)
 
     [<Fact>]
-    let ``Canonical nodes name a member as the other library does, presentation nodes as its row`` () =
-        let navInfo =
-            factory.Create(
-                { ObjectNavPath.OfLibrary "System.Runtime" with
-                    Namespace = ValueSome "System"
-                    Class = ValueSome "String"
-                    Member = ValueSome "IndexOf: string * int -> int"
-                    CanonicalClass = ValueSome "String"
-                    CanonicalMember = ValueSome "IndexOf(string, int)"
-                },
-                ValueNone
-            )
+    let ``Canonical nodes name a member as the library that lists its assembly does, presentation nodes as its row`` () =
+        let languageOf path =
+            if path = "VisualBasic.dll" then
+                OtherLanguage.VisualBasic
+            else
+                OtherLanguage.CSharp
+
+        let navInfoOf assemblyPath =
+            FSharpNavInfoFactory(libraryId, languageOf)
+                .Create(
+                    { ObjectNavPath.OfLibrary "System.Runtime" with
+                        Namespace = ValueSome "System"
+                        Class = ValueSome "String"
+                        Member = ValueSome "IndexOf: string * int -> int"
+                        AssemblyPath = assemblyPath
+                        CanonicalClass = fun _ -> ValueSome "String"
+                        CanonicalMember =
+                            function
+                            | OtherLanguage.CSharp -> ValueSome "IndexOf(string, int)"
+                            | OtherLanguage.VisualBasic -> ValueSome "IndexOf(String, Integer) As Integer"
+                    },
+                    ValueNone
+                )
 
         let memberOf (nodes: (string * _LIB_LISTTYPE) list) =
             [
@@ -120,8 +131,12 @@ module ObjectBrowserNavInfoTests =
                         name
             ]
 
-        Assert.Equal<string list>([ "IndexOf(string, int)" ], memberOf (canonicalNodes navInfo))
-        Assert.Equal<string list>([ "IndexOf: string * int -> int" ], memberOf (objectBrowserNodes navInfo))
+        let inVisualBasic = navInfoOf (ValueSome "VisualBasic.dll")
+
+        Assert.Equal<string list>([ "IndexOf(string, int)" ], memberOf (canonicalNodes (navInfoOf ValueNone)))
+        Assert.Equal<string list>([ "IndexOf(string, int)" ], memberOf (canonicalNodes (navInfoOf (ValueSome "CSharp.dll"))))
+        Assert.Equal<string list>([ "IndexOf(String, Integer) As Integer" ], memberOf (canonicalNodes inVisualBasic))
+        Assert.Equal<string list>([ "IndexOf: string * int -> int" ], memberOf (objectBrowserNodes inVisualBasic))
 
     [<Fact>]
     let ``Canonical nodes name a generic type as C# does`` () =

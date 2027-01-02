@@ -16,7 +16,7 @@ friends.
 |---|---|
 | `NavInfo.fs` | `IVsNavInfo`/`IVsNavInfo2`/`IVsNavInfoNode` and their enumerator: the canonical path `[owner, "Project References"] → library → namespace → class → member`, rendered two ways (dotted names expanded for canonical, whole for presentation). |
 | `ObjectBrowserModel.fs` | List kinds, list-type/flag helpers, the item record, the glyph mapping, and `IObjectBrowserHost` — the seam that lets lists build children without depending on the manager that creates them. |
-| `CSharpNames.fs` | The names of types and members as the C# library writes them: `IEnumerable<out T>`, `IndexOf(string, int)`. |
+| `LibraryNames.fs` | The names of types and members as the C# and VB libraries write them: `IEnumerable<out T>` and `IEnumerable(Of Out T)`, `IndexOf(string, int)` and `IndexOf(String, Integer) As Integer`. |
 | `ObjectBrowserItems.fs` | FCS symbol graph → immutable item arrays. Every symbol access is guarded, because an entity imported from a broken reference throws rather than reporting itself unresolved. |
 | `ProjectSymbolsCache.fs` | The background project checks: their results, which of them a workspace change has outdated, and the update counters. |
 | `ObjectBrowserDescription.fs` | The description pane: F# declaration, "Member of …" hyperlink, and the XML summary via `XmlDocumentation.AppendXmlComment` — the same path QuickInfo uses, so plain-text doc comments and metadata symbols' companion XML files both work. |
@@ -102,11 +102,13 @@ C# or VB project references too says `LCPT_GLOBAL` as its container type, and th
 before such a one. The exception is an assembly compiled from F#, which the assembly attribute
 `FSharpInterfaceDataVersionAttribute` tells. The row must not be left out instead: Browse Definition from
 Class View looks for it in the list of the library that it starts from. The shell then makes the path in the
-other library from the canonical nodes, so for an assembly that is not compiled from F# these have the names of
-the C# rows: `IEnumerable<out T>`, `IndexOf(string, int)`. The names of tuple items are not in them, because FCS
-does not report these. Checked operators and finalizers are not spelled as in C# either. Such a member is not
-found, and the navigation stops at its type. Nor are there names for the VB library, which writes
-`IEnumerable(Of Out T)`: when only VB projects share the assembly, a generic type and most members are not found.
+other library from the canonical nodes, and that library finds a row only by its exact text. So for an assembly
+that is not compiled from F# these nodes have the names of the library whose row is shown: `IEnumerable<out T>`
+and `IndexOf(string, int)` for C#, `IEnumerable(Of Out T)` and `IndexOf(String, Integer) As Integer` for VB. When
+projects of both languages reference the assembly, that is the library that registered first, and
+`IVsObjectManager2.EnumLibraries` gives the order. The names of tuple items are not in them, because FCS does not
+report these. Checked operators and finalizers are not spelled as in C# either. Such a member is not found, and
+the navigation stops at its type.
 
 Expanding a reference then resolves the `FSharpAssembly` by its file, or by its name when no file is known, from
 the owning project's `ProjectContext.GetReferencedAssemblies()`, and its contents come from

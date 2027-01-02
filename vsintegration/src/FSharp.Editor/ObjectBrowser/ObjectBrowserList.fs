@@ -575,15 +575,18 @@ type internal FSharpObjectList
                     let isWantedName name =
                         String.Equals(NavInfoName.asInCSharp name, wanted, StringComparison.Ordinal)
 
-                    let isWanted (item: ObjectListItem) =
+                    let isWantedIn language (item: ObjectListItem) =
+                        item.NavPath
+                        |> ValueOption.bind (fun path ->
+                            match path.Member with
+                            | ValueSome _ -> path.CanonicalMember language
+                            | ValueNone -> path.CanonicalClass language)
+                        |> ValueOption.exists isWantedName
+
+                    let isWanted item =
                         isWantedName (nodeNameOf item)
-                        || (match item.NavPath with
-                            | ValueSome { CanonicalMember = ValueSome name }
-                            | ValueSome {
-                                            Member = ValueNone
-                                            CanonicalClass = ValueSome name
-                                        } -> isWantedName name
-                            | _ -> false)
+                        || isWantedIn OtherLanguage.CSharp item
+                        || isWantedIn OtherLanguage.VisualBasic item
 
                     match items |> Seq.tryFindIndexV isWanted with
                     | ValueNone -> VSConstants.S_FALSE

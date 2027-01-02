@@ -137,10 +137,10 @@ module internal ObjectBrowserItems =
                 |> Seq.map (fun parameter -> $"'%s{parameter.DisplayName}")
                 |> Seq.toArray
 
-            CSharpNames.withTypeArguments parameters compiledName
+            LibraryNames.withTypeArguments parameters compiledName
 
-    let private canonicalClassNameOf entity (className: string) =
-        tryValue (fun () -> CSharpNames.tryClassName entity (compiledClassNameOf entity))
+    let private canonicalClassNameOf entity (className: string) language =
+        tryValue (fun () -> LibraryNames.tryClassName language entity (compiledClassNameOf entity))
         |> ValueOption.flatten
         |> ValueOption.defaultWith (fun () -> NavInfoName.asInCSharp className)
 
@@ -149,6 +149,18 @@ module internal ObjectBrowserItems =
         match assembly.FileName with
         | Some path -> Path.GetFileNameWithoutExtension path
         | None -> assembly.SimpleName
+
+    /// The path of a type, which everything in the type has too.
+    let private pathOfType library (entity: FSharpEntity) ns className =
+        {
+            Library = library
+            Namespace = ns
+            Class = ValueSome className
+            Member = ValueNone
+            AssemblyPath = tryGet (fun () -> entity.Assembly.FileName)
+            CanonicalClass = canonicalClassNameOf entity className >> ValueSome
+            CanonicalMember = fun _ -> ValueNone
+        }
 
     let private qualify ns name =
         match ns with
@@ -248,7 +260,7 @@ module internal ObjectBrowserItems =
             | [] -> className
             | _ ->
                 let arguments = instantiation |> Seq.map (snd >> formatType) |> Seq.toArray
-                CSharpNames.withTypeArguments arguments (compiledClassNameOf entity)
+                LibraryNames.withTypeArguments arguments (compiledClassNameOf entity)
 
         {
             Data = ObjectItemData.Type(entity, kind, instantiation)
@@ -257,16 +269,7 @@ module internal ObjectBrowserItems =
             GlyphIndex = ObjectBrowserGlyph.forType kind access
             IsHidden = isEditorHidden (items (fun () -> entity.Attributes))
             Accessibility = access
-            NavPath =
-                ValueSome
-                    {
-                        Library = library
-                        Namespace = ns
-                        Class = ValueSome className
-                        Member = ValueNone
-                        CanonicalClass = ValueSome(canonicalClassNameOf entity className)
-                        CanonicalMember = ValueNone
-                    }
+            NavPath = ValueSome(pathOfType library entity ns className)
             ProjectId = projectId
         }
 
@@ -286,7 +289,7 @@ module internal ObjectBrowserItems =
                 ValueSome
                     { containerPath with
                         Member = ValueSome name
-                        CanonicalMember = tryCanonicalName symbol |> ValueOption.orElse (ValueSome name)
+                        CanonicalMember = fun language -> tryCanonicalName language symbol |> ValueOption.orElse (ValueSome name)
                     }
             ProjectId = projectId
         }
@@ -389,44 +392,47 @@ module internal ObjectBrowserItems =
         else
             ValueNone
 
-    /// An assembly a C# or VB project references too belongs to that language, unless it was compiled from F#.
-    let private ownerOfReference tryReadAssembly (solution: Solution) =
-        let otherPaths =
-            HashSet<string>(
-                seq {
-                    for project in solution.Projects do
-                        if
-                            project.Language = LanguageNames.CSharp
-                            || project.Language = LanguageNames.VisualBasic
-                        then
-                            for reference in project.MetadataReferences.OfType<PortableExecutableReference>() do
-                                if not (String.IsNullOrWhiteSpace reference.FilePath) then
-                                    reference.FilePath
-                },
-                StringComparer.OrdinalIgnoreCase
-            )
+    /// <summary>
+    /// The languages of the other projects that reference an assembly. Their libraries list it too, unless it was
+    /// compiled from F#.
+    /// </summary>
+    let languagesOfReference (tryReadAssembly: string -> AssemblyFileInfo voption) (solution: Solution) =
+        let referencedFrom projectLanguage =
+            (seq {
+                for project in solution.Projects do
+                    if String.Equals(project.Language, projectLanguage, StringComparison.Ordinal) then
+                        for reference in project.MetadataReferences.OfType<PortableExecutableReference>() do
+                            if not (String.IsNullOrWhiteSpace reference.FilePath) then
+                                reference.FilePath
+            })
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToLookup(Path.GetFileNameWithoutExtension, StringComparer.OrdinalIgnoreCase)
 
-        let otherPathsByName =
-            otherPaths.ToLookup(Path.GetFileNameWithoutExtension, StringComparer.OrdinalIgnoreCase)
+        let referenced =
+            [|
+                struct (OtherLanguage.CSharp, referencedFrom LanguageNames.CSharp)
+                struct (OtherLanguage.VisualBasic, referencedFrom LanguageNames.VisualBasic)
+            |]
 
         fun (path: string) ->
-            let sameName = otherPathsByName[Path.GetFileNameWithoutExtension path]
+            let name = Path.GetFileNameWithoutExtension path
 
-            if Seq.isEmpty sameName then
-                ReferenceOwner.FSharp
-            else
-                match tryReadAssembly path with
-                | ValueSome { IsFSharp = false; Version = version } ->
-                    let hasSameVersion other =
-                        match tryReadAssembly other with
-                        | ValueSome info -> info.Version = version
-                        | ValueNone -> false
+            [|
+                // Reading a file is slow, so first the names.
+                if referenced |> Array.exists (fun struct (_, paths) -> paths.Contains name) then
+                    match tryReadAssembly path with
+                    | ValueSome { IsFSharp = false; Version = version } ->
+                        let isSame other =
+                            String.Equals(other, path, StringComparison.OrdinalIgnoreCase)
+                            || (match tryReadAssembly other with
+                                | ValueSome info -> info.Version = version
+                                | ValueNone -> false)
 
-                    if otherPaths.Contains path || sameName |> Seq.exists hasSameVersion then
-                        ReferenceOwner.OtherLanguage
-                    else
-                        ReferenceOwner.FSharp
-                | _ -> ReferenceOwner.FSharp
+                        for language, paths in referenced do
+                            if paths[name] |> Seq.exists isSame then
+                                language
+                    | _ -> ()
+            |]
 
     /// The assemblies Object Browser lists beside the projects. A referenced project already has a row
     /// of its own, so its output is left out.
@@ -441,7 +447,12 @@ module internal ObjectBrowserItems =
                 StringComparer.OrdinalIgnoreCase
             )
 
-        let ownerOf = ownerOfReference tryReadAssembly solution
+        let languagesOf = languagesOfReference tryReadAssembly solution
+
+        let ownerOf path =
+            match languagesOf path with
+            | [||] -> ReferenceOwner.FSharp
+            | _ -> ReferenceOwner.OtherLanguage
 
         let listed =
             Dictionary<string, ResizeArray<string>>(StringComparer.OrdinalIgnoreCase)
@@ -714,20 +725,11 @@ module internal ObjectBrowserItems =
         let container = qualify ns className
         let isEnum = tryTypeKind entity = ValueSome ObjectTypeKind.Enum
 
-        let containerPath =
-            {
-                Library = library
-                Namespace = ns
-                Class = ValueSome className
-                Member = ValueNone
-                CanonicalClass = ValueSome(canonicalClassNameOf entity className)
-                CanonicalMember = ValueNone
-            }
+        let containerPath = pathOfType library entity ns className
 
-        let tryCanonicalName =
-            match tryValue (fun () -> CSharpNames.tryMemberName entity) with
-            | ValueSome tryName -> fun symbol -> tryValue (fun () -> tryName symbol) |> ValueOption.flatten
-            | ValueNone -> fun _ -> ValueNone
+        let tryCanonicalName language symbol =
+            tryValue (fun () -> LibraryNames.tryMemberName language entity symbol)
+            |> ValueOption.flatten
 
         let makeItem (symbol: FSharpSymbol) kind =
             memberItem projectId containerPath container tryCanonicalName symbol kind isInherited

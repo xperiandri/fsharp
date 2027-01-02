@@ -14,6 +14,12 @@ module internal NavInfoName =
     let asInCSharp (name: string) =
         name.Replace("<'", "<").Replace(", '", ", ")
 
+/// A language with a library of its own, which lists the assemblies that its projects reference.
+[<RequireQualifiedAccess>]
+type internal OtherLanguage =
+    | CSharp
+    | VisualBasic
+
 /// Names a symbol as its own declaration does, whatever type arguments its row shows.
 [<NoComparison; NoEquality>]
 type internal ObjectNavPath =
@@ -22,9 +28,11 @@ type internal ObjectNavPath =
         Namespace: string voption
         Class: string voption
         Member: string voption
-        /// The names of the type and of the member in the library that lists their assembly for C# and VB too.
-        CanonicalClass: string voption
-        CanonicalMember: string voption
+        /// The file of the assembly that declares the symbol. ValueNone for what a project declares.
+        AssemblyPath: string voption
+        /// The names of the type and of the member in the library of another language that lists their assembly too.
+        CanonicalClass: OtherLanguage -> string voption
+        CanonicalMember: OtherLanguage -> string voption
     }
 
     static member OfLibrary name =
@@ -33,8 +41,9 @@ type internal ObjectNavPath =
             Namespace = ValueNone
             Class = ValueNone
             Member = ValueNone
-            CanonicalClass = ValueNone
-            CanonicalMember = ValueNone
+            AssemblyPath = ValueNone
+            CanonicalClass = fun _ -> ValueNone
+            CanonicalMember = fun _ -> ValueNone
         }
 
 [<Sealed>]
@@ -100,7 +109,8 @@ type internal FSharpNavInfoNodeEnum private (nodes: FSharpNavInfoNode[], startPo
 /// An ordered path identifying one Object Browser or Class View node:
 /// [reference owner, "Project References"] -> library -> namespace -> class -> member.
 [<Sealed>]
-type internal FSharpNavInfo(libraryGuid: Guid, path: ObjectNavPath, referenceOwnerName: string voption) =
+type internal FSharpNavInfo(libraryGuid: Guid, languageOf: string -> OtherLanguage, path: ObjectNavPath, referenceOwnerName: string voption)
+    =
 
     let nodesFor name listType expandDottedNames =
         match name with
@@ -128,10 +138,16 @@ type internal FSharpNavInfo(libraryGuid: Guid, path: ObjectNavPath, referenceOwn
     let presentationNodes = createNodes false path.Class path.Member
 
     /// When Object Browser shows the row of another library for an assembly, it makes the path in that library
-    /// from these nodes.
+    /// from these nodes. They are made on request: the language depends on every project of the solution.
     let canonicalNodes =
-        createNodes true path.CanonicalClass path.CanonicalMember
-        |> Array.filter (fun node -> node.ListType <> _LIB_LISTTYPE.LLT_HIERARCHY)
+        lazy
+            (let language =
+                match path.AssemblyPath with
+                | ValueSome path -> languageOf path
+                | ValueNone -> OtherLanguage.CSharp
+
+             createNodes true (path.CanonicalClass language) (path.CanonicalMember language)
+             |> Array.filter (fun node -> node.ListType <> _LIB_LISTTYPE.LLT_HIERARCHY))
 
     /// Class View paths start with a (package, hierarchy) pair that Object Browser must not be shown.
     let objectBrowserNodes =
@@ -158,7 +174,7 @@ type internal FSharpNavInfo(libraryGuid: Guid, path: ObjectNavPath, referenceOwn
         VSConstants.S_OK
 
     let enumCanonicalNodes (ppEnum: byref<IVsEnumNavInfoNodes>) =
-        ppEnum <- FSharpNavInfoNodeEnum(canonicalNodes)
+        ppEnum <- FSharpNavInfoNodeEnum(canonicalNodes.Value)
         VSConstants.S_OK
 
     let enumPresentationNodes dwFlags (ppEnum: byref<IVsEnumNavInfoNodes>) =
@@ -189,13 +205,15 @@ type internal FSharpNavInfo(libraryGuid: Guid, path: ObjectNavPath, referenceOwn
         member _.GetPreferredLanguage(pLanguage: byref<uint32>) =
             pLanguage <- uint32 __SymbolToolLanguage.SymbolToolLanguage_None
 
+/// <param name="libraryGuid">The F# library.</param>
+/// <param name="languageOf">The language whose row Object Browser shows for the assembly in a file.</param>
 [<Sealed>]
-type internal FSharpNavInfoFactory(libraryGuid: Guid) =
+type internal FSharpNavInfoFactory(libraryGuid: Guid, languageOf: string -> OtherLanguage) =
 
     member _.LibraryGuid = libraryGuid
 
     member _.Create(path, referenceOwnerName) : IVsNavInfo =
-        FSharpNavInfo(libraryGuid, path, referenceOwnerName)
+        FSharpNavInfo(libraryGuid, languageOf, path, referenceOwnerName)
 
     member this.Create(libraryName, referenceOwnerName, namespaceName, className, memberName) =
         this.Create(
@@ -204,8 +222,9 @@ type internal FSharpNavInfoFactory(libraryGuid: Guid) =
                 Namespace = namespaceName
                 Class = className
                 Member = memberName
-                CanonicalClass = className |> ValueOption.map NavInfoName.asInCSharp
-                CanonicalMember = memberName
+                AssemblyPath = ValueNone
+                CanonicalClass = fun _ -> className |> ValueOption.map NavInfoName.asInCSharp
+                CanonicalMember = fun _ -> memberName
             },
             referenceOwnerName
         )

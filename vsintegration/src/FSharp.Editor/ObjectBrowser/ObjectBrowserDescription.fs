@@ -66,7 +66,7 @@ module internal ObjectBrowserDescription =
                 className,
                 { navPath with
                     Member = ValueNone
-                    CanonicalMember = ValueNone
+                    CanonicalMember = fun _ -> ValueNone
                 }
             | ValueNone, ValueSome _, (ValueSome _ as ns) ->
                 ns,

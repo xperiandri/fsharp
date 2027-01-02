@@ -75,6 +75,11 @@ module internal Guids =
     /// It is baked into persisted window state, so it must never change.
     let fsharpLibraryId = Guid "{56BF9F1D-EE02-46C7-9A6A-7C66674863E9}"
 
+    /// The libraries of C# and VB, `Guids.CSharpLibraryId` and `Guids.VisualBasicLibraryId` in Roslyn.
+    let csharpLibraryId = Guid "{58F1BAD0-2288-45B9-AC3A-D56398F7781D}"
+
+    let visualBasicLibraryId = Guid "{414AC972-9829-4B6A-A8D7-A08152FEB8AA}"
+
     [<Literal>]
     /// UI context that is active whenever the solution contains an F# project; the package
     /// auto-loads on it so Object Browser and Class View list F# projects even when no F# file

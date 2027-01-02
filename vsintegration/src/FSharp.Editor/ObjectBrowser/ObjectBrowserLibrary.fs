@@ -45,8 +45,6 @@ type private SingleImageMonikerList(moniker: ImageMoniker) =
 [<Sealed>]
 type internal FSharpObjectBrowserLibrary(workspace: VisualStudioWorkspace, libraryGuid: Guid) as this =
 
-    let navInfoFactory = FSharpNavInfoFactory libraryGuid
-
     // Resolved on first use: the description pane is only ever filled from the UI thread.
     let documentationBuilder =
         lazy XmlDocumentation.CreateDocumentationBuilder(ServiceProvider.GlobalProvider.XMLMemberIndexService)
@@ -158,6 +156,52 @@ type internal FSharpObjectBrowserLibrary(workspace: VisualStudioWorkspace, libra
         | :? IOException
         | :? BadImageFormatException
         | :? UnauthorizedAccessException -> ValueNone
+
+    /// The one of C# and VB whose library registered first. It depends on the order in which their packages load.
+    /// Main thread only.
+    let firstLanguage () =
+        match ServiceProvider.GlobalProvider.GetService(typeof<SVsObjectManager>) with
+        | :? IVsObjectManager2 as objectManager ->
+            let find libraryId =
+                let mutable libraryId = libraryId
+                let mutable library = null
+                objectManager.FindLibrary(&libraryId, &library) |> ignore
+                library
+
+            let csharp = find Guids.csharpLibraryId
+            let visualBasic = find Guids.visualBasicLibraryId
+            let mutable libraries = null
+
+            if ErrorHandler.Failed(objectManager.EnumLibraries(&libraries)) then
+                OtherLanguage.CSharp
+            else
+                let next = Array.zeroCreate 1
+                let mutable fetched = 0u
+
+                seq {
+                    while libraries.Next(1u, next, &fetched) = VSConstants.S_OK do
+                        next[0]
+                }
+                |> Seq.tryPickV (fun library ->
+                    if obj.ReferenceEquals(library, csharp) then
+                        ValueSome OtherLanguage.CSharp
+                    elif obj.ReferenceEquals(library, visualBasic) then
+                        ValueSome OtherLanguage.VisualBasic
+                    else
+                        ValueNone)
+                |> ValueOption.defaultValue OtherLanguage.CSharp
+        | _ -> OtherLanguage.CSharp
+
+    let navInfoFactory =
+        FSharpNavInfoFactory(
+            libraryGuid,
+            fun path ->
+                match ObjectBrowserItems.languagesOfReference tryReadAssembly workspace.CurrentSolution path with
+                | [| language |] -> language
+                | [||] -> OtherLanguage.CSharp
+                // The shell keeps the row of the library that registered first.
+                | _ -> firstLanguage ()
+        )
 
     let tryGetAssemblyContainer (path: string) =
         tryReadAssembly path
