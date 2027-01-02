@@ -8181,16 +8181,16 @@ and GenDelegateExpr cenv cgbuf eenvouter expr (TObjExprMethod(slotsig, _attribs,
     let directDelegateTarget =
         // The unwrapped body of a runtime-async method returns the result and not the task.
         if isRuntimeAsync then
-            None
+            ValueNone
         elif not (g.langVersion.SupportsFeature LanguageFeature.DirectDelegateConstruction) then
-            None
+            ValueNone
         elif
             not cenv.options.localOptimizationsEnabled
             && (etaUnitDelegate || tmvs |> List.exists (fun v -> not v.IsCompilerGenerated))
         then
             // Keep eta-expanded delegates as closures in unoptimized builds so the user's lambda parameter
             // names survive for debugging; non-eta parameters are synthesized, so nothing is lost there.
-            None
+            ValueNone
         else
             match classifyForwardingTarget (Optimizer.ExprHasEffect Optimizer.EffectContext.Emit) g tmvs body with
             | DirectDelegateForwardingTargetCandidate.FSharpVal(vref, valUseFlags, tyargs, leadingArgs) ->
@@ -8221,7 +8221,7 @@ and GenDelegateExpr cenv cgbuf eenvouter expr (TObjExprMethod(slotsig, _attribs,
                                 0
 
                         if ilTyArgs.Length < numEnclILTypeArgs then
-                            None
+                            ValueNone
                         else
                             let ilEnclArgTys, ilMethArgTys = List.splitAt numEnclILTypeArgs ilTyArgs
 
@@ -8231,7 +8231,7 @@ and GenDelegateExpr cenv cgbuf eenvouter expr (TObjExprMethod(slotsig, _attribs,
                             let numBoundLeadingFormals = if takesInstanceArg then 0 else leadingArgs.Length
 
                             if takesInstanceArg <> targetMspec.MethodRef.CallingConv.IsInstance then
-                                None
+                                ValueNone
                             else
                                 let ilDelegeeRetTy =
                                     let envUnderTypars = AddTyparsToEnv methTyparsOfOverridingMethod eenvouter
@@ -8250,11 +8250,11 @@ and GenDelegateExpr cenv cgbuf eenvouter expr (TObjExprMethod(slotsig, _attribs,
                                         ilMethArgTys
                                         targetMspec
                                 then
-                                    Some(targetMspec, receiverInfo leadingArgs virtualCall takesInstanceArg)
+                                    ValueSome(targetMspec, receiverInfo leadingArgs virtualCall takesInstanceArg)
                                 else
-                                    None
-                    | ValueNone -> None
-                | _ -> None
+                                    ValueNone
+                    | ValueNone -> ValueNone
+                | _ -> ValueNone
 
             | DirectDelegateForwardingTargetCandidate.ILMethod(isVirtual,
                                                                isStruct,
@@ -8290,16 +8290,16 @@ and GenDelegateExpr cenv cgbuf eenvouter expr (TObjExprMethod(slotsig, _attribs,
                     // delegee types, so structural IL type comparison reports false negatives even for
                     // primitives; the arity check is the sound residual guard (the call is already typed).
                     if targetMspec.FormalArgTypes.Length - numBoundLeadingFormals = numDelegeeParams then
-                        Some(targetMspec, receiverInfo leadingArgs isVirtual ilMethRef.CallingConv.IsInstance)
+                        ValueSome(targetMspec, receiverInfo leadingArgs isVirtual ilMethRef.CallingConv.IsInstance)
                     else
-                        None
+                        ValueNone
                 else
-                    None
+                    ValueNone
 
-            | DirectDelegateForwardingTargetCandidate.Other -> None
+            | DirectDelegateForwardingTargetCandidate.Other -> ValueNone
 
     match directDelegateTarget with
-    | Some(targetMspec, receiverInfo) ->
+    | ValueSome(targetMspec, receiverInfo) ->
         match receiverInfo with
         | None ->
             // Static target: null Target.
@@ -8329,7 +8329,7 @@ and GenDelegateExpr cenv cgbuf eenvouter expr (TObjExprMethod(slotsig, _attribs,
         CG.EmitInstr cgbuf (pop 2) (Push [ ilCtxtDelTy ]) (I_newobj(ilDelegeeCtorMethOuter, None))
         GenSequel cenv eenvouter.cloc cgbuf sequel
 
-    | None ->
+    | ValueNone ->
         let takenNames = List.map nameOfVal tmvs
 
         // Work out the free type variables for the morphing thunk
